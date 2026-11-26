@@ -4,6 +4,7 @@ import json
 import math
 import os
 from datetime import datetime, timezone
+from .jd_live_horizon import trade_horizon_label
 from .jd_readonly_probe import BANKS
 
 PRODUCTS={'zheshang':('1961543816','浙商积存金','indexDataStd'),'minsheng':('21001001000001','民生积存金','indexData')}
@@ -12,6 +13,7 @@ CONTROL_KEY='jd_live_banks'
 BUY_MINIMUMS_KEY = 'jd_live_buy_minimums'
 ELECTRONIC_ACCOUNT_SOURCES = ('jd_electronic_account_api', 'jd_desktop_gold_account')
 DESKTOP_CASH_MAX_AGE = 360
+DESKTOP_BUY_RULE_MAX_AGE = 900
 
 
 def buy_minimums(conn):
@@ -22,6 +24,11 @@ def buy_minimums(conn):
         return {}
     return {bank: minimum for bank in PRODUCTS
             if (minimum := number(configured.get(bank)))}
+
+
+def effective_buy_minimum(configured, observed):
+    from .trade_costs import number
+    return max(number(configured) or 0, number(observed) or 0) or None
 
 
 def enabled_banks(conn):
@@ -68,28 +75,46 @@ def risk_profile():
     return {'key':key,**PROFILES[key],'enforcement':'advice_reference_only',
             'risk_budget_cny':None,'historical_drawdown_pct':None,
             'note':'金额预算见各户account_risk，仅为参考上限而非必须用满；历史峰值未知，成本浮亏不等于峰值回撤。'}
+ADVICE_SCHEMA = '''CREATE TABLE IF NOT EXISTS {table} (
+ id INTEGER PRIMARY KEY, bank TEXT NOT NULL, analyst TEXT NOT NULL, view_id INTEGER NOT NULL,
+ created_at TEXT NOT NULL, expires_at TEXT, snapshot_revision TEXT NOT NULL,
+ advice_json TEXT NOT NULL, UNIQUE(bank,analyst,view_id)
+);'''
+
 SCHEMA='''CREATE TABLE IF NOT EXISTS jd_live_readonly (
  bank TEXT PRIMARY KEY, checked_at TEXT, public_status TEXT NOT NULL DEFAULT 'not_checked'
 );
 CREATE TABLE IF NOT EXISTS jd_live_snapshots (
  bank TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, revision TEXT NOT NULL, data_json TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS jd_live_advice (
- id INTEGER PRIMARY KEY, bank TEXT NOT NULL, analyst TEXT NOT NULL, view_id INTEGER NOT NULL,
- created_at TEXT NOT NULL, expires_at TEXT NOT NULL, snapshot_revision TEXT NOT NULL,
- advice_json TEXT NOT NULL, UNIQUE(bank,analyst,view_id)
-);
 CREATE TABLE IF NOT EXISTS jd_live_cash_declarations (
  bank TEXT PRIMARY KEY, cash_cny REAL NOT NULL, declared_at TEXT NOT NULL,
  anchor TEXT NOT NULL, invalidated_at TEXT
-);'''
+);''' + ADVICE_SCHEMA.format(table='jd_live_advice')
+
+
+def allow_open_ended_advice(conn):
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        if not any(col[1] == 'expires_at' and col[3] for col in conn.execute('PRAGMA table_info(jd_live_advice)')):
+            return
+        objects = conn.execute("SELECT sql FROM sqlite_master WHERE tbl_name='jd_live_advice' AND type IN "
+                               "('index','trigger') AND sql IS NOT NULL").fetchall()
+        conn.execute(ADVICE_SCHEMA.format(table='jd_live_advice_migrating'))
+        conn.execute('INSERT INTO jd_live_advice_migrating SELECT * FROM jd_live_advice')
+        conn.execute('DROP TABLE jd_live_advice')
+        conn.execute('ALTER TABLE jd_live_advice_migrating RENAME TO jd_live_advice')
+        for sql, in objects:
+            conn.execute(sql)
 
 
 def ensure_schema(conn):
     from .jd_live_buy_watch import QUOTE_SCHEMA, ensure_archive_quote_indexes
     from .jd_live_orders import SCHEMA as order_schema
+    from .jd_live_tranches import SCHEMA as tranche_schema
+    conn.executescript(SCHEMA+order_schema+QUOTE_SCHEMA+tranche_schema)
+    allow_open_ended_advice(conn)
     with conn:
-        conn.executescript(SCHEMA+order_schema+QUOTE_SCHEMA)
         ensure_archive_quote_indexes(conn)
         for bank in BANKS:conn.execute('INSERT OR IGNORE INTO jd_live_readonly(bank) VALUES(?)',(bank,))
 
@@ -183,6 +208,11 @@ def record_success(conn,bank,data,at=None):
     identity=account_identity(data)
     revision=hashlib.sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
     with conn:
+        from .jd_live_tranches import observe as observe_tranche
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        previous=conn.execute('SELECT fetched_at,data_json FROM jd_live_snapshots WHERE bank=?',(bank,)).fetchone()
+        observe_tranche(conn,bank,previous,data,at)
         conn.execute('INSERT INTO jd_live_snapshots VALUES(?,?,?,?) ON CONFLICT(bank) DO UPDATE SET fetched_at=excluded.fetched_at,revision=excluded.revision,data_json=excluded.data_json',
                      (bank,at,revision,json.dumps(data,ensure_ascii=False)))
         conn.execute("UPDATE jd_live_readonly SET checked_at=?,public_status='fresh' WHERE bank=?",(at,bank))
@@ -207,6 +237,8 @@ def account_identity(data):
     identity['orders']=[{k:r.get(k) for k in ('order_key','action','kind','status','grams','filled_grams','price_condition','price_cny','loss_price_cny','expires_at')} for r in sorted((part or {}).get('records',[]),key=lambda r:r['order_key'])] if part else None
     outcomes=data.get('order_outcomes')
     identity['order_outcomes']=sorted(outcomes,key=lambda r:r['order_key']) if outcomes else outcomes
+    if data.get('buy_gram_rule'):
+        identity['buy_gram_rule']=data['buy_gram_rule']
     return identity
 
 
@@ -245,8 +277,15 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
                 row['holding_pnl_cny']=round((row['quote']['sell_price_cny']-row['average_cost_cny'])*row['total_grams'],2)
             row['holding_pnl_basis']='bank_sell_quote_minus_average_cost_before_sell_fee'
         row['advice']=[];row['advice_history']=[]
-        if bank in minimums:
-            row['minimum_buy_grams'] = minimums[bank]
+        rule = row.pop('buy_gram_rule', None)
+        rule_at = (row.get('component_times') or {}).get('buy_gram_rule')
+        if rule and fresh and snap.get('source') == 'desktop' and 0 <= age(rule_at, now) <= DESKTOP_BUY_RULE_MAX_AGE:
+            row['buy_gram_rule'] = rule
+        elif rule and snap.get('source') == 'desktop':
+            row['coverage'] = {**(row.get('coverage') or {}), 'buy_gram_rule': 'stale'}
+        observed_minimum = (row.get('buy_gram_rule') or {}).get('minimum_grams')
+        if minimum := effective_buy_minimum(minimums.get(bank), observed_minimum):
+            row['minimum_buy_grams'] = minimum
         row['risk_profile']=risk_profile()
         pending=row.get('pending_orders')
         if pending:
@@ -282,9 +321,14 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
         row['protection_state']=protection_state(row)
         row['position_pct'],row['account_risk']=account_risk(row,row['risk_profile'])
         row['risk_profile']['risk_budget_cny']=row['account_risk']['risk_budget_cny']
+        from .jd_live_tranches import current_tranches
+        row['tracked_tranches']=current_tranches(conn,row)
         if include_advice and 'jd_live_advice' in tables:
             from .controls import active,control
+            from .jd_live_conditions import (advice_window_open, archived_bank_quotes, bank_pullback_depth,
+                                             condition_state, management_state, pullback_depth, stamp, zoned_pullback)
             seen={}
+            next_published={}
             pinned={i for o in row['order_history'] for i in o.get('advice_links',{}).values()}
             placeholders=','.join('?' for _ in pinned) or 'NULL'
             query=f'SELECT id,analyst,created_at,expires_at,snapshot_revision,advice_json,view_id FROM jd_live_advice WHERE bank=? AND (id IN (SELECT id FROM jd_live_advice WHERE bank=? ORDER BY id DESC LIMIT 20) OR id IN ({placeholders})) ORDER BY id DESC'
@@ -292,23 +336,33 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
                 if not active(conn,r[1]):continue
                 changed=control(conn,r[1]).get('changed_at')
                 if changed and r[2]<=changed:continue
+                replacement_at = stamp(next_published.get(r[1]))
+                next_published[r[1]] = r[2]
                 if seen.get(r[1],0)>=3 and r[0] not in pinned:continue
                 value=json.loads(r[5])
-                lifecycle='expired' if age(r[3],now)>=0 else 'account_changed' if r[4]!=row.get('revision') else 'data_unavailable' if not fresh else 'current'
+                if r[3] is None and replacement_at:
+                    lifecycle = 'superseded'
+                    history = [o for o in row['order_history'] if (submitted := stamp(o.get('created_at')))
+                               and submitted < replacement_at]
+                else:
+                    lifecycle='expired' if not advice_window_open(r[3],now) else 'account_changed' if r[4]!=row.get('revision') else 'data_unavailable' if not fresh else 'current'
+                    history = row['order_history']
                 from .jd_live_semantics import blocking_checks, minimum_buy_checks
                 if lifecycle == 'current':
-                    for warning in minimum_buy_checks(value, minimums.get(bank)):
+                    for warning in minimum_buy_checks(value, row.get('minimum_buy_grams')):
                         if warning not in value.get('checks', []):
                             value.setdefault('checks', []).append(warning)
                 state='review_required' if lifecycle=='current' and value.get('checks') else lifecycle
                 action_state='review_required' if lifecycle=='current' and blocking_checks(value) else lifecycle
-                execution=progress(value,r[2],row['order_history'])
+                execution=progress(value,r[2],history)
                 target=row['advice'] if not seen.get(r[1]) else row['advice_history']
                 entry={'id':r[0],'analyst':r[1],'created_at':r[2],'expires_at':r[3],'snapshot_revision':r[4],'status':state,
                        'lifecycle_status':lifecycle,'action_status':action_state,'execution_progress':execution,**value}
+                if horizon := trade_horizon_label(value.get('trade_horizon')):
+                    entry['trade_horizon_label'] = horizon
                 from .jd_live_orders import proposal_progress
                 for proposal in entry.get('suggested_orders',[]):
-                    proposal['execution_progress']=proposal_progress(proposal,r[2],row['order_history'],value.get('valid_for_minutes',240))
+                    proposal['execution_progress']=proposal_progress(proposal,r[2],history,value.get('valid_for_minutes',240))
                 from .jd_live_path import current_state as path_current_state
                 path_current_state(entry,row,conn)
                 if target is row['advice']:
@@ -316,8 +370,6 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
                     from .jd_live_proposals import current_order_state
                     current_entry_state(conn,row,entry,now)
                     current_order_state(entry,row,now)
-                from .jd_live_conditions import (archived_bank_quotes, bank_pullback_depth, condition_state,
-                                                  management_state, pullback_depth, stamp, zoned_pullback)
                 for item in entry.get('order_management',[]):item['state']=management_state(row,entry,item,now)
                 candidates = entry.get('limit_buy_reviews', [])
                 published = stamp(r[2])
@@ -356,7 +408,7 @@ def review_condition_input(conn, account, advice, condition, watch_end):
     if condition.get('quote_side')!='buy' or condition.get('order_key') or not state:
         return item
     from .jd_live_conditions import read_watch,stamp
-    state_info={k:state[k] for k in ('status','confirmation_stage','after_floor_loss') if state.get(k)}
+    state_info={k:state[k] for k in ('status','confirmation_stage','after_floor_loss','above_original_buy_cap') if state.get(k)}
     if breakout:
         item['bank_breakout'].update({k:state[k] for k in ('continuation_min_quotes','continuation_minutes')
                                      if state.get(k) is not None})
@@ -387,6 +439,7 @@ def review_condition_input(conn, account, advice, condition, watch_end):
 
 def model_input(conn,now=None):
     from .jd_live_buy_watch import quote_context
+    from .jd_live_market_evidence import aligned_windows
     from .participation_review import bank_cash, pending_buy_exposure
     now=now or datetime.now(timezone.utc)
     rows=accounts(conn,now,include_advice=True)
@@ -395,11 +448,17 @@ def model_input(conn,now=None):
             'average_cost_cny','holding_pnl_cny','holding_pnl_basis','cash_cny','cash_balance_cny','cash_scope','cash_source','cash_declared_at','position_pct','account_risk','quote','pending_order_count','pending_orders','recent_trade','sell_fee_rate','coverage','component_times')
     values={r['bank']:{k:r.get(k) for k in fields} for r in rows}
     for row in rows:
+        if row['tracked_tranches']:
+            values[row['bank']]['tracked_tranches']=row['tracked_tranches'][:4]
         if 'minimum_buy_grams' in row:
             values[row['bank']]['minimum_buy_grams'] = row['minimum_buy_grams']
+        if 'buy_gram_rule' in row:
+            values[row['bank']]['buy_gram_rule'] = row['buy_gram_rule']
         from .trade_costs import number,position_comparison
         quote=row.get('quote') or {}
         values[row['bank']]['recent_bank_quotes']=quote_context(conn,row,now)
+        if aligned := aligned_windows(conn,row,now):
+            values[row['bank']]['aligned_market_windows']=aligned
         if row['connected'] and quote.get('status')=='fresh':
             comparison=position_comparison(row.get('total_grams'),quote.get('sell_price_cny'),row.get('sell_fee_rate'))
             if comparison:values[row['bank']]['position_comparison']=comparison
@@ -419,6 +478,10 @@ def model_input(conn,now=None):
             name=value['analyst'];counts[name]=counts.get(name,0)+1
             if counts[name]==1 or value['id'] in active_links:
                 brief={k:value.get(k) for k in ('id','analyst','action','grams','price_condition','price_cny','created_at','expires_at','status','execution_progress')}
+                if value.get('trade_horizon'):
+                    brief['trade_horizon']=value['trade_horizon']
+                if value.get('entry_band'):
+                    brief['entry_band']=value['entry_band']
                 if counts[name]==1:
                     brief['sizing_context']={k:value.get(k) for k in ('input_position_pct','input_quote_cny','input_quote_at','input_state','input_account_risk')}
                     reason=value.get('reason') or ''

@@ -127,8 +127,11 @@ class Monitor:
             "signals_tradingview": snap.get("signals"),
             "usdcny": (snap.get("fx") or {}).get("rate"),
             "jd_accumulation_quote": snap.get("execution_quote"),
+            "jd_reference_quote_status": snap.get("jd_quote_status"),
             "jd_trading_session": trading_session(),
         }
+        if fx := snap.get("fx"):
+            ctx["usdcny_reference"] = {k: fx.get(k) for k in ("source", "rate_date", "fetched_at")}
         from .jd_research import snapshot as jd_snapshot
         from .wave_evidence import daily_reference, daily_indicators, jd_daily_samples, calendar_window
         store = Store(self.settings.db_path)
@@ -180,14 +183,18 @@ class Monitor:
             audit.conn.close()
         return ctx
 
+    def take_ai_notifications(self):
+        events = []
+        while not self._ai_results.empty():
+            events.append(self._ai_results.get_nowait())
+        return events
+
     def run_ai_if_due(self, snap, force: bool = False, *, manual_only: bool = False) -> List[Dict[str, str]]:
-        """AI 分析在后台线程跑（一次 2-3 分钟），监控主循环不等待；完成后的推送在下一轮取出。"""
+        """Run analysis on the worker and pass completed notifications to the monitor loop."""
         if not self.enabled_analysts():
             self._jin10_pending.clear()
             return []
-        events: List[Dict[str, str]] = []
-        while not self._ai_results.empty():
-            events.append(self._ai_results.get_nowait())
+        events = self.take_ai_notifications()
         if self._jin10_pending and not manual_only:
             self.start_jin10_triage(snap)
         if self.ai_running():
@@ -627,12 +634,17 @@ class Monitor:
             if time.monotonic() >= deadline:
                 break
             try:
-                if self.check_live_reviews(only_new_sync=True) and not self.ai_running() and any(
+                events = self.take_ai_notifications()
+                updated = self.check_live_reviews(only_new_sync=True)
+                if updated and not self.ai_running() and any(
                         event.get('data', {}).get('bank') for name in self.enabled_analysts()
                         for event in read(self.store.conn, name)['pending']):
-                    events = self.run_ai_if_due(snap)
-                    if events:
-                        self.dispatch(events)
+                    events.extend(self.run_ai_if_due(snap))
+                pending_buys = updated and self.store.conn.execute(
+                    "SELECT 1 FROM notification_outbox WHERE status IN ('pending','retry') "
+                    "AND json_extract(event_json,'$.live_buy_deferred')=1 LIMIT 1").fetchone()
+                if events or pending_buys:
+                    self.dispatch(events)
             except Exception:
                 log.exception('京东缓存复评异常，保留常规调度')
 

@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from monitor.ai import AIAnalyst, FourAccountResult, strict_schema
 from monitor.config import Settings
 from monitor.controls import set_enabled
-from monitor.public_ai import (SCHEMA, POLICY, PROMPT, PublicContent, latest,
+from monitor.public_ai import (SCHEMA, POLICY, PROMPT, PublicContent, latest, normalize_quote_wording,
                                previous_analysis, save, validate_content, scenario_metrics)
 from monitor.store import Store
 from monitor.web import Handler, ThreadingHTTPServer
@@ -120,6 +120,7 @@ class PublicTests(unittest.TestCase):
             'buy_price_windows_15m': [{'low': 865.32, 'high': 870.08, 'last': 869.44}],
             'recent_samples': [[-120, 868.05]], 'break_even_buy_at_sampled_sell_high_cny': 866.91,
             'earlier_sampled_ranges': [{'buy_low_cny': 862.17, 'buy_high_cny': 877.75, 'sell_high_cny': 876.25}],
+            'swing_windows': {'4h': {'sell_high_cny': 879.72, 'net_cny_per_gram': 9.13}},
             'sampled_sell_scenarios': {'hour_low': {'sell_price_cny': 864.23, 'net_cny_per_gram': -7.81}}}
         account['previous_advice'] = [{'review_conditions': [{'buy_review': {'zone': {'floor_cny': 866.12}},
                                                             'monitoring': {'after_floor_loss': {'lowest_buy_cny': 858.73}},
@@ -132,7 +133,7 @@ class PublicTests(unittest.TestCase):
         account['new_buy_capacity_at_input'] = {'cash_after_buy_orders_cny': 12042.32, 'cash_limited_grams': 14.35}
         account['participation_review'] = {'waiting': {'net_return_pct': -1.237}}
         for price in (865.32, 868.05, 866.12, 866.91, 872.93, 234.52, 3.66, 12042.32, 7.02, 2.47, 862.17, 876.25, 4.72,
-                      864.23, 7.81, 877.75, 858.73):
+                      864.23, 7.81, 877.75, 858.73, 879.72, 9.13):
             d = content(); d['analysis']['outlook'] = f'观察价{price}元/克。'
             self.assertEqual(self.publish(d, view_id=int(price * 100)), 'unavailable')
         d = content(); d['analysis']['outlook'] = '等待期扣费回报为-1.237%。'
@@ -326,19 +327,34 @@ class PublicTests(unittest.TestCase):
 
 
 class MergedRoundTests(unittest.TestCase):
+    def test_correction_uses_actual_public_state_without_changing_bank_wording(self):
+        summary = '京东公共实时双边报价缺失。浙商双边报价可用。'
+        ctx = {'snapshot_at': NOW.isoformat(), 'jd_accumulation_quote': None,
+               'jd_reference_quote_status': {'state': 'paused'}}
+        self.assertEqual(normalize_quote_wording(summary, ctx), '公开参考价停更。浙商双边报价可用。')
+        self.assertEqual(normalize_quote_wording(summary, {**ctx, 'jd_accumulation_quote': quote()}),
+                         '公开参考价有效。浙商双边报价可用。')
+        published = normalize_quote_wording({'outlook': ['公共京东实时双边报价缺失。']}, ctx, public_content=True)
+        self.assertEqual(published['outlook'], ['公开参考价停更。'])
+
     def test_existing_codex_round_persists_both_outputs_with_one_model_call(self):
         from test_four_account import FourAccountTests
         f = FourAccountTests(); f.setUp()
         try:
             ctx = f.context(); value = f.value().model_dump(); value["public_content"] = content()
+            ctx['jd_accumulation_quote'] = f.snap['execution_quote']
+            value['summary'] = '京东公共实时双边报价缺失。'
+            value['public_content']['analysis']['outlook'] = '公共京东实时双边报价缺失。'
             f.a._run_codex = Mock(return_value=("private research", [], FourAccountResult.model_validate(value)))
             result = f.a.analyze(ctx, "test", run_id="public-merged-test")
             self.assertIsNotNone(result)
             self.assertEqual(f.a._run_codex.call_count, 1)
             self.assertEqual(len(result["account_decisions"]), 4)
+            self.assertEqual(result['summary'], '公开参考价有效。')
             row = f.m.store.conn.execute("SELECT status,content_json FROM public_ai_reports").fetchone()
             self.assertEqual(row[0], "ready")
             self.assertEqual(len(json.loads(row[1])["recommendations"]), 11)
+            self.assertEqual(json.loads(row[1])['analysis']['outlook'], '公开参考价有效。')
             self.assertEqual(f.m.store.conn.execute("SELECT COUNT(*) FROM ai_runs").fetchone()[0], 1)
             self.assertEqual(f.a.research_system().count("公众输出public_content"), 1)
             schema = strict_schema(f.a.result_type(ctx).model_json_schema())

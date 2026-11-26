@@ -67,6 +67,26 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(prepare(self.s)['status'],'ready')
         request.assert_not_called()
 
+    def test_stale_desktop_buy_rule_is_refreshed_without_marking_other_inputs_stale(self):
+        rule = {'minimum_grams': 1, 'step_grams': .0001}
+        times = {key: NOW.isoformat() for key in ('account', 'cash_balance', 'pending_orders', 'quote')}
+        coverage = {'pending_orders': 'available', 'cash_balance': 'available', 'buy_gram_rule': 'available'}
+        self.populate(source='desktop', buy_gram_rule=rule, coverage=coverage,
+                      component_times={**times, 'buy_gram_rule': (NOW - timedelta(minutes=16)).isoformat()})
+        before = model_input(self.s.conn)['accounts']['zheshang']
+        self.assertEqual(before['coverage']['buy_gram_rule'], 'stale')
+        self.assertNotIn('buy_gram_rule', before)
+
+        with patch('monitor.jd_live_preflight.time.sleep', side_effect=lambda _: self.completed()):
+            result = prepare(self.s, wait_seconds=2)
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['missing'], {})
+        self.assertIn('zheshang', result['buy_rule_unavailable'])
+
+        self.populate(source='desktop', buy_gram_rule=rule, coverage=coverage,
+                      component_times={**times, 'buy_gram_rule': NOW.isoformat()})
+        self.assertEqual(model_input(self.s.conn)['accounts']['zheshang']['buy_gram_rule'], rule)
+
     def test_timeout_defers_ai_while_collection_may_still_own_chrome(self):
         self.fail_orders();self.s.set_state('jd_live_sync_status',{'status':'running','at':NOW.isoformat()})
         result=prepare(self.s,wait_seconds=0)

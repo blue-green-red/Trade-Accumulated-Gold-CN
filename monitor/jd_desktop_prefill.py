@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from .controls import active
 from .jd_desktop import gram_text
+from .jd_live_conditions import advice_window_open
 from .jd_live_readonly import accounts, age, enabled_banks, review_context_current
 from .trading_hours import trading_session
 
@@ -22,7 +23,7 @@ def trade_plan(account, advice, now):
         return None, "no_trade"
     if (advice.get("validation_version") != 1 or advice.get("action_status") != "current"
             or advice.get("snapshot_revision") != account.get("revision")
-            or age(advice.get("expires_at"), now) >= 0 or advice.get("_path_pause")):
+            or not advice_window_open(advice.get("expires_at"), now) or advice.get("_path_pause")):
         return None, "advice_unavailable"
     if account.get("source") != "desktop" or not account.get("connected") or not 0 <= age(account.get("fetched_at"), now) <= 120:
         return None, "account_unavailable"
@@ -39,7 +40,10 @@ def trade_plan(account, advice, now):
         return None, "advice_unavailable"
     if not trading_session(now)["is_open"]:
         return None, "market_closed"
-    return {"action": action, "grams": grams, "price_condition": condition, "price_cny": price}, None
+    plan = {"action": action, "grams": grams, "price_condition": condition, "price_cny": price}
+    if action == "buy" and (band := advice.get("entry_band")):
+        plan["minimum_price_cny"] = band["lower_buy_cny"]
+    return plan, None
 
 
 def poll(store, reader, state):

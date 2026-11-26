@@ -5,7 +5,7 @@ import json
 
 from .jd_live_buy_watch import (MAX_GAP, breakout_key, breakout_retest_price_status, entry_review_reason,
                                 quote_tape, sample, watch_progress)
-from .jd_live_conditions import stamp
+from .jd_live_conditions import stamp, zoned_pullback
 
 
 ENTRY_EVENT_PREFIX = 'live-buy-confirmed:'
@@ -189,15 +189,20 @@ def explicit_price_basis(conn, model, bank, source, events, basis, now):
                 or condition['price_cny']!=number(data.get('threshold_cny')) or not price_met(condition,price)
                 or not price_met(condition,input_buy)):
             continue
-        deadline=stamp(origin.get('expires_at'))
+        expiry=origin.get('expires_at')
+        deadline=stamp(expiry)
+        if expiry is not None and deadline is None:
+            continue
         if data.get('renewed_pullback'):
             account=next(iter(accounts(conn,now,include_advice=False,selected_bank=bank)),{})
             deadline=renewed_pullback_deadline(conn,account,origin,condition,now) if account else None
-        elif deadline and previous_deadline:
-            deadline=min(deadline,previous_deadline)
-        if deadline and (published:=stamp(origin.get('created_at'))) and published<=triggered<deadline:
+            if deadline is None:
+                continue
+        elif previous_deadline:
+            deadline=min(deadline,previous_deadline) if deadline else previous_deadline
+        if (published:=stamp(origin.get('created_at'))) and published<=triggered and (not deadline or triggered<deadline):
             route={'condition_key':basis,'condition':condition['condition'],'threshold_cny':condition['price_cny'],
-                   'confirmed_at':data['quoted_at'],'signal_expires_at':deadline.isoformat(),
+                   'confirmed_at':data['quoted_at'],'signal_expires_at':deadline.isoformat() if deadline else None,
                    'snapshot_revision':revision,'price_touch':True}
             boundary=number((origin.get('position_path') or {}).get('boundary_price_cny'))
             if boundary:
@@ -245,6 +250,8 @@ def route_valid(route, anchor: datetime, quotes, latest_at):
     boundary = route.get('position_boundary_cny')
     if setup := route.get('buy_review'):
         low, high = setup['recovery_price_cny'], setup['max_buy_price_cny']
+        if zoned_pullback(route):
+            high = None
     previous = anchor
     for at, buy, sell in quotes:
         if at < anchor:
@@ -365,14 +372,69 @@ def publication_entry_basis(conn, bank, value, routes, now):
     selected = [route for route in routes if route['condition_key'] == basis] if basis else routes
     if not selected:
         return [], '本轮加仓引用的复评分支与输入不符，须重新确认'
+    account = next(iter(accounts(conn, now, include_advice=False, selected_bank=bank)), {})
+    if value.get('action')=='buy' and not value.get('entry_band') and above_old_pullback_cap(
+            selected, (account.get('quote') or {}).get('buy_price_cny'), value.get('price_cny')):
+        return selected, '回调已收复但买价超过原上限，需按最新双边重新核算并给出买入区间'
     if len(routes) == 1 and not selected[0].get('price_touch'):
         return selected, None
-    account = next(iter(accounts(conn, now, include_advice=False, selected_bank=bank)), {})
     if len(active_routes(conn, account, selected, now)) == len(selected):
         return selected, None
     if basis:
         return selected, '本轮加仓引用的复评分支已失效，须重新确认'
     return selected, '部分买入触发已失效，尚未明确剩余路径是否支持本轮加仓'
+
+
+def above_old_pullback_cap(routes, *prices):
+    from .trade_costs import number
+
+    latest = max((p for value in prices if (p := number(value)) is not None), default=0)
+    return any(zoned_pullback(route) and (route.get('above_original_buy_cap')
+               or latest > route['buy_review']['max_buy_price_cny']) for route in routes)
+
+
+def buy_payoff_warning(advice, account, *, entry_cap=None):
+    """Verify the proposed buy with the bank's current executable quote and account state."""
+    from .participation_review import bank_cash, pending_buy_exposure
+    from .trade_costs import immediate_buy_unit_payoff, number
+
+    case = advice.get('immediate_buy_case')
+    if not case:
+        return '即时买入缺少较弱目标或退出价，请重新评估'
+    quote = account.get('quote') or {}
+    if quote.get('status') != 'fresh':
+        return '即时买入缺少有效本行报价，请重新评估'
+    entry = entry_cap if entry_cap is not None else number(quote.get('buy_price_cny'))
+    sell = number(quote.get('sell_price_cny'))
+    stop = number(case.get('risk_exit_cny'))
+    holding = number(account.get('total_grams'))
+    payoff = immediate_buy_unit_payoff(entry, case, account.get('sell_fee_rate'), current_sell=sell, holding=holding)
+    if payoff is None or 'hold_only_at_exit_delta_cny' not in payoff:
+        return '即时买入缺少可核对的买卖价、卖费、持仓或退出测算'
+    if payoff['decision_target_net_cny_per_gram'] <= 1e-8:
+        target = '基准目标' if case.get('base_target_cny') is not None else '较弱目标'
+        return f'{target}扣除本行卖费后已无收益空间，暂停即时买入'
+    if stop >= min(entry, sell):
+        return '本行报价已处在或跌破新增仓退出边界，暂停即时买入'
+
+    grams = number(advice.get('grams'))
+    cash = bank_cash(account)
+    pending = pending_buy_exposure(account)
+    budget = number((account.get('account_risk') or {}).get('risk_budget_cny'))
+    if not grams or cash is None or pending is None or budget is None:
+        return '即时买入的克重、扣挂单后现金或账户风险预算待确认'
+    proposed = [order for order in advice.get('suggested_orders', [])
+                if order.get('kind') == 'limit_buy' and not order.get('checks')]
+    planned_cash = sum(order['grams'] * order['price_cny'] for order in proposed)
+    if grams * entry + planned_cash > cash + 1e-8:
+        return '按最新本行买价计算，追加与其他买单超过本户可用资金'
+    net_exit = entry + payoff['risk_exit_net_cny_per_gram']
+    held_loss = max(0., -payoff['hold_only_at_exit_delta_cny'])
+    pending_loss = max(0., pending['cost_cny'] - pending['grams'] * net_exit)
+    planned_loss = sum(order['grams'] * max(0., order['price_cny'] - net_exit) for order in proposed)
+    if held_loss + pending_loss + planned_loss - grams * payoff['risk_exit_net_cny_per_gram'] > budget + 1e-8:
+        return '现仓、待买单及新增仓的预计退出损失合计超过本户风险预算'
+    return None
 
 
 def current_entry_state(conn, account, advice, now):
@@ -389,6 +451,7 @@ def current_entry_state(conn, account, advice, now):
         if advice.get('action') == 'buy':
             advice['action_status'] = 'review_required'
             advice['entry_pause_reason'] = warning
+            advice['entry_guard_status'] = 'route_invalidated'
         return
     if advice.get('action') != 'buy' or advice['action_status'] != 'current':
         return
@@ -400,11 +463,36 @@ def current_entry_state(conn, account, advice, now):
     input_at = stamp(advice.get('input_quote_at'))
     input_price = number(advice.get('input_buy_quote_cny'))
     limit = advice.get('price_cny')
+    from .jd_live_entry_band import entry_band_status
+    band_state = entry_band_status(advice, price, quote.get('sell_price_cny'), account.get('sell_fee_rate'))
+    if band_state in ('in_band', 'above_band') and input_at and quote_at and quote_at >= input_at:
+        from .jd_live_buy_watch import quote_tape
+        point = (quote_at, now, price, number(quote.get('sell_price_cny')))
+        for _, buy, sell in quote_tape(conn, account['bank'], input_at, point, timely_only=True):
+            prior = entry_band_status(advice, buy, sell, account.get('sell_fee_rate'))
+            if prior in ('below_band', 'exit_boundary'):
+                band_state = 'band_invalidated'
+                break
+    gate = band_state
     if (quote.get('status') != 'fresh' or not price or not quote_at or
             (input_at and quote_at < input_at) or not trading_session(now)['is_open']):
         warning = '暂无有效本行买价，买入建议待核对'
+        gate = 'quote_unavailable'
+    elif not advice.get('entry_band') and above_old_pullback_cap(routes or (), price):
+        warning = '回调已收复但买价超过原上限，须重新估价后再判断买入'
+        gate = 'above_original_buy_cap'
+    elif band_state == 'above_band':
+        warning = f'当前本行买价{price:g}元/克超过授权上限{limit:g}元/克，等待回到区间'
+        advice['retest_reprice_needed'] = True
+    elif band_state not in ('no_band', 'in_band'):
+        warning = {'below_band': '当前本行买价低于授权区间下限，需重新核对入场假设',
+                   'band_invalidated': '分析后报价曾跌破授权区间下限或退出价，需重新核对入场假设',
+                   'exit_boundary': '本行报价已处在或跌破新增仓退出边界，暂停即时买入',
+                   'fee_floor_not_met': '最新买价扣费后低于模型要求的最低收益空间',
+                   'quote_unavailable': '缺少有效双边报价或费率，买入区间待核对'}[band_state]
     elif limit is not None and advice.get('price_condition') == 'at_or_below' and price > limit:
         warning = f'当前本行买价{price:g}元/克超过建议上限{limit:g}元/克，暂停按该建议买入'
+        gate = 'above_limit'
     elif limit is not None and advice.get('price_condition') == 'at_or_above' and price < limit:
         warning = f'当前本行买价{price:g}元/克低于建议触发价{limit:g}元/克，等待条件成立'
     elif (advice.get('price_condition') != 'at_or_below' and routes and all(
@@ -413,7 +501,11 @@ def current_entry_state(conn, account, advice, now):
         warning = '当前本行买价已涨出本轮分析的回踩区，请按新报价复评'
         advice['retest_reprice_needed'] = True
     else:
-        return
+        warning = buy_payoff_warning(advice, account) if advice.get('requires_buy_payoff') else None
+        if not warning:
+            return
+        gate = 'payoff_or_account_risk'
     checks.append(warning)
     advice['entry_pause_reason'] = warning
+    advice['entry_guard_status'] = gate if gate != 'no_band' else 'review_required'
     advice['action_status'] = advice['status'] = 'review_required'

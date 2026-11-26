@@ -9,9 +9,11 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import test_autonomous as fixtures
-from monitor.history_tool import HistoryReader,NAME,serve
+from monitor.history_tool import (HistoryReader, MARKET_NAME, MARKET_RESPONSE_BYTES, MARKET_TOTAL_BYTES,
+                                  MarketHistoryReader, NAME, compact_json, serve)
+from monitor.jd_public_history import BANK_INTRADAY, SGE_DAILY, day_start
 from monitor.history_access import session
 from monitor.store import utc_now
 
@@ -114,6 +116,70 @@ class AccountHistoryTests(unittest.TestCase):
             return SimpleNamespace(returncode=0,stdout=json.dumps({'subtype':'success','structured_output':fixtures.response().model_dump()}),stderr='')
         f.a._run_process=process
         f.a._run_claude_code(f.context(),{})
+
+    def test_live_market_tool_exposes_only_public_jd_series(self):
+        f = self.f
+        f.a.settings = replace(f.settings, ai_trading_mode='live_only', ai_max_searches=0)
+        end = utc_now()
+        context = {'snapshot_at': end.isoformat(), 'live_readonly_accounts': {'accounts': {'zheshang': {}}}}
+        usage = {}
+        with session(f.a, context, usage) as binding:
+            self.assertEqual([t['name'] for t in binding['definitions']], [MARKET_NAME])
+            spec = binding['claude']['mcpServers']['account_history']
+            query = {'series': 'zheshang', 'start': None, 'end': None}
+            packets = [{'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+                       {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                        'params': {'name': MARKET_NAME, 'arguments': query}}]
+            call = subprocess.run([spec['command'], *spec['args']], input='\n'.join(map(json.dumps, packets))+'\n',
+                                  encoding='utf-8', capture_output=True, check=True, timeout=8)
+            catalog, rejected = [json.loads(line)['result'] for line in call.stdout.splitlines()]
+            self.assertEqual(catalog['tools'][0]['inputSchema']['properties']['series']['enum'], [BANK_INTRADAY, SGE_DAILY])
+            self.assertTrue(rejected['isError'])
+            future = {**query, 'series': BANK_INTRADAY, 'end': (end + timedelta(seconds=1)).isoformat()}
+            self.assertIn('error', binding['readers'][MARKET_NAME].call(future))
+        self.assertEqual(usage['performance']['market_history_queries'], 2)
+
+    def test_public_intraday_filters_to_snapshot_and_preserves_prices_with_budget(self):
+        today = day_start(utc_now())
+        end = today + timedelta(hours=12)
+        points = [(today + timedelta(minutes=i), today + timedelta(minutes=i), (700 + i,) * 4) for i in range(760)]
+        points[20] = (*points[20][:2], (601,) * 4)
+        reader = MarketHistoryReader(end.isoformat(), 8)
+        query = {'series': BANK_INTRADAY, 'start': (today + timedelta(seconds=30)).isoformat(), 'end': None,
+                 'max_points': 80}
+        with patch('monitor.history_tool.jd_public_history.bank_intraday', return_value=points) as upstream:
+            results = [reader.call(query) for _ in range(8)]
+        upstream.assert_called_once_with()
+        usable = [result for result in results if 'error' not in result]
+        self.assertGreaterEqual(len(usable), 4)
+        sizes = [len(compact_json(result).encode()) for result in usable]
+        self.assertLessEqual(max(sizes), MARKET_RESPONSE_BYTES)
+        self.assertLessEqual(sum(sizes), MARKET_TOTAL_BYTES)
+        self.assertEqual(reader.remaining_bytes, MARKET_TOTAL_BYTES - sum(sizes))
+        first = usable[0]
+        self.assertEqual(first['samples'], 720)
+        self.assertEqual(first['last_at'], end.isoformat())
+        self.assertEqual(first['max_internal_gap_seconds'], 60)
+        self.assertTrue(first['coarsened_for_budget'])
+        field = 'reference_price_cny'
+        self.assertEqual(min(item['prices'][field][2] for item in first['items']), 601)
+        self.assertEqual(first['items'][-1]['prices'][field][-1], 1420)
+
+    def test_daily_filters_out_unfinished_candles_and_intraday_for_previous_date(self):
+        today = day_start(utc_now())
+        yesterday = today - timedelta(days=1)
+        now = today + timedelta(hours=16)
+        rows = [(yesterday, yesterday + timedelta(hours=15), (760, 800, 730, 770)),
+                (today, today + timedelta(hours=15), (770, 880, 720, 800))]
+        reader = MarketHistoryReader(now.isoformat(), 8)
+        with patch('monitor.history_tool.jd_public_history.sge_daily', return_value=rows):
+            result = reader.call({'series': SGE_DAILY, 'start': None, 'end': None})
+        self.assertEqual(result['samples'], 1)
+        self.assertEqual(tuple(result['items'][0]['prices']['market_price_cny']), (760, 800, 730, 770))
+        with patch('monitor.history_tool.jd_public_history.bank_intraday') as upstream:
+            result = reader.call({'series': BANK_INTRADAY, 'start': None, 'end': yesterday.isoformat()})
+        self.assertEqual(result['status'], 'outside_provider_day')
+        upstream.assert_not_called()
 
 
     def test_live_page_tool_initializes_with_cold_start_budget_and_no_simulation_history(self):

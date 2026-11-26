@@ -12,14 +12,23 @@ def stamp(value):
     except (ValueError,TypeError):return None
 
 
+def advice_window_open(expires_at, now):
+    if expires_at is None:
+        return True
+    deadline = stamp(expires_at)
+    return deadline is not None and now < deadline
+
+
 def zoned_pullback(condition):
     return condition.get('condition') == 'at_or_below' and bool((condition.get('buy_review') or {}).get('zone'))
 
 
 def archived_bank_quotes(conn, bank, model, view_id):
-    row = conn.execute('SELECT json_extract(s.value, ?) FROM ai_views v JOIN state s '
-                       "ON s.key='ai_model_input:'||v.run_id||':'||v.analyst WHERE v.rowid=? AND v.analyst=?",
-                       (f'$.live_readonly_accounts.accounts.{bank}.recent_bank_quotes', view_id, model)).fetchone()
+    path = f'live_readonly_accounts.accounts.{bank}.recent_bank_quotes'
+    row = conn.execute("""SELECT COALESCE(json_extract(input.value, ?), json_extract(sent.value, ?))
+        FROM ai_views v LEFT JOIN state input ON input.key='ai_input:'||v.run_id||':'||v.analyst
+        LEFT JOIN state sent ON sent.key='ai_model_input:'||v.run_id||':'||v.analyst
+        WHERE v.rowid=? AND v.analyst=?""", (f'$.context.{path}', f'$.{path}', view_id, model)).fetchone()
     return json.loads(row[0]) if row and row[0] else {}
 
 
@@ -108,7 +117,8 @@ def validate_structure(value,source,now,minimum_buy_grams=None):
                 checks.append('买入复评须使用本行买价，且不关联已有挂单')
             if buy_review['max_buy_price_cny'] < buy_review['recovery_price_cny']:
                 checks.append('买价上限不能低于企稳观察价')
-            if not buy_review.get('zone') and buy_review['hold_minutes'] >= value['valid_for_minutes']:
+            duration = value.get('valid_for_minutes')
+            if duration is not None and not buy_review.get('zone') and buy_review['hold_minutes'] >= duration:
                 checks.append('企稳观察时长须短于本轮有效期')
             grams=buy_review.get('grams')
             if minimum_buy_grams is not None and grams is not None and grams < minimum_buy_grams:
@@ -296,6 +306,10 @@ def condition_state(conn,account,advice,condition,now,latest=True):
             data={'status':status,'confirmation_stage':phase,
                   'triggered_at':stage.get('confirmed_at'),'last_quote_at':stage.get('last_at'),
                   'last_price_cny':stage.get('last_price_cny'),'event_id':event_id if stage.get('confirmed_at') else None}
+            last_buy=stage.get('last_price_cny')
+            if (zoned_pullback(condition) and phase in ('holding','confirmed') and last_buy is not None
+                    and last_buy>condition['buy_review']['max_buy_price_cny']):
+                data['above_original_buy_cap']=True
             quote=account.get('quote') or {}
             if (phase=='pullback_lost' and current.get('invalidated_at') is None and quote.get('status')=='fresh'
                     and (at:=stamp(stage.get('last_at'))) and at==stamp(quote.get('quoted_at'))

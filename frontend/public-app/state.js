@@ -50,6 +50,7 @@ export const statusText = {
   unavailable: "等待公开分析",
   expired: "方案已到期，等待新分析",
   market_closed: "当前休市，方案仅供回顾",
+  quote_paused: "京东公开参考价处于常见停更时段，方案仅供回顾",
   quote_unavailable: "报价待更新，方案待复核",
   price_changed: "京东参考价变化已达阈值，方案需复核",
   review_due: "已触及本轮关注点，需结合当前行情复核",

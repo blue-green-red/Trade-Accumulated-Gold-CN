@@ -260,9 +260,13 @@ def refresh(store,client,groups=None,now=None):
         except Exception as exc:
             log.warning('京东账户采集失败 %s (%s)',bank,type(exc).__name__)
             record_failure(store.conn,bank,'unavailable')
+    review_after_sync(store, observed_now())
+
+
+def review_after_sync(store, now=None):
     from .jd_live_review import request_reviews
     try:
-        request_reviews(store,observed_now(),after_sync=True)
+        request_reviews(store,now,after_sync=True)
     except Exception:
         store.conn.rollback()
         log.exception('真实账户同步完成后的复评检查失败')
@@ -329,7 +333,7 @@ def run(once=False):
     intervals={'quote':max(60,float(os.environ.get('GOLD_JD_LIVE_QUOTE_SECONDS','60'))),
                'core':interval,'orders':interval,'history':max(interval,float(os.environ.get('GOLD_JD_LIVE_HISTORY_SECONDS','1800')))}
     if source == 'desktop':
-        from .jd_desktop import DesktopReader, process_review, sync_desktop
+        from .jd_desktop import DesktopReader, UI_READ_ERRORS, process_review, retry_ui, sync_desktop
         from .jd_desktop_prefill import STATE_KEY as PREFILL_STATE, arm as arm_prefill, poll as poll_prefill
         interval = max(15, float(os.environ.get('GOLD_JD_DESKTOP_SECONDS', '60')))
         intervals = {'core': interval, 'orders': max(interval, 300)}
@@ -372,8 +376,10 @@ def run(once=False):
                 try:
                     if source == 'desktop':
                         if desktop is None:
-                            desktop = DesktopReader()
+                            desktop = retry_ui(DesktopReader, '连接初始化')
                         status = sync_desktop(store, desktop, refresh_panels=manual or 'orders' in groups)
+                        if status == 'completed':
+                            review_after_sync(store)
                     else:
                         status=sync_once(store,client,groups)
                 except BrowserBusy:status='waiting_for_resources'
@@ -382,6 +388,8 @@ def run(once=False):
                     for bank in enabled_banks(store.conn):record_failure(store.conn,bank,'login_required')
                 except Exception as exc:
                     log.warning('京东采集进程无法完成刷新 (%s)',type(exc).__name__)
+                    if source == 'desktop' and isinstance(exc, UI_READ_ERRORS):
+                        desktop = None
                     status='unavailable'
                     for bank in enabled_banks(store.conn):record_failure(store.conn,bank,'unavailable')
                 last_request=wanted

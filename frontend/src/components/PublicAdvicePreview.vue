@@ -28,6 +28,7 @@ const weightedDownside = computed(() =>
 const reasons = {
   expired: "已到期，等待下一轮分析",
   market_closed: "当前休市，方案仅供参考",
+  quote_paused: "京东公开参考价处于常见停更时段，方案仅供参考",
   quote_unavailable: "当前报价不可用，等待复核",
   price_changed: "行情已变化，等待复核",
   review_due: "已达到共用复评条件，等待下一轮分析",

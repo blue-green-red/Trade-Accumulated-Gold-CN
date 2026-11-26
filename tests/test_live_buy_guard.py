@@ -74,6 +74,129 @@ class BuyGuardTests(unittest.TestCase):
                  revision, '{}'))
         return self.context(routes)
 
+    def test_new_live_buy_requires_payoff_and_rechecks_it_after_repricing(self):
+        self.update_quote(0, 800)
+        inputs = model_input(self.conn, START)
+        raw = {'action': 'buy', 'grams': 10, 'price_condition': 'reference', 'price_cny': 800,
+               'reason': '按当前报价考虑加仓。', 'risk_note': '突破失败后重新评估。'}
+
+        def publish(view, case=None, horizon='1d'):
+            item = {**raw, 'immediate_buy_case': case, 'trade_horizon': horizon, 'valid_for_minutes': 120}
+            with self.conn:
+                save(self.conn, 'codex', view, {'zheshang': item}, inputs, START, require_buy_payoff=True,
+                     require_trade_horizon=True)
+            return accounts(self.conn, START, selected_bank='zheshang')[0]['advice'][0]
+
+        missing = publish(1)
+        self.assertEqual(missing['action_status'], 'review_required')
+        self.assertTrue(any('缺少较弱目标' in check for check in missing['checks']))
+        too_close = publish(2, {'weak_target_cny': 803, 'risk_exit_cny': 790})
+        self.assertEqual(too_close['action_status'], 'review_required')
+        self.assertTrue(any('扣除本行卖费后已无收益空间' in check for check in too_close['checks']))
+        too_risky = publish(3, {'weak_target_cny': 810, 'risk_exit_cny': 600})
+        self.assertTrue(any('超过本户风险预算' in check for check in too_risky['checks']))
+        no_horizon = publish(4, {'weak_target_cny': 810, 'risk_exit_cny': 790}, horizon=None)
+        self.assertTrue(any('缺少交易依据期限' in check for check in no_horizon['checks']))
+        valid = publish(5, {'weak_target_cny': 810, 'risk_exit_cny': 790}, horizon='6h')
+        self.assertEqual(valid['action_status'], 'current', valid['checks'])
+        self.assertEqual((valid['trade_horizon'], valid['valid_for_minutes']), ('6h', 120))
+        self.assertEqual(valid['trade_horizon_label'], '6 小时')
+
+        self.update_quote(1, 807)
+        latest = accounts(self.conn, START + timedelta(minutes=1), selected_bank='zheshang')[0]['advice'][0]
+        self.assertEqual(latest['action_status'], 'review_required')
+        self.assertIn('扣除本行卖费后已无收益空间', latest['entry_pause_reason'])
+
+    def test_live_daily_policy_blocks_hourly_buys_and_allows_risk_sales(self):
+        self.update_quote(0, 800)
+        inputs = model_input(self.conn, START)
+        raw = {'action': 'buy', 'grams': 10, 'trade_horizon': '2h',
+               'reason': '尝试仅按分时建仓。', 'risk_note': '先核对保护价。'}
+        with self.conn:
+            save(self.conn, 'codex', 1, {'zheshang': raw}, inputs, START, require_daily_horizon=True)
+            save(self.conn, 'codex', 2, {'zheshang': {**raw, 'action': 'sell', 'trade_horizon': None}},
+                 inputs, START, require_daily_horizon=True)
+        rows = self.conn.execute('SELECT advice_json FROM jd_live_advice ORDER BY view_id').fetchall()
+        buy, sell = [json.loads(row[0]) for row in rows]
+        self.assertTrue(any('缺少以交易日计的日线依据' in check for check in buy['checks']))
+        self.assertFalse(any('缺少以交易日计的日线依据' in check for check in sell['checks']))
+
+    def test_positive_base_case_can_pass_with_a_negative_weak_rebound(self):
+        self.update_quote(0, 800)
+        inputs = model_input(self.conn, START)
+        raw = {'action': 'buy', 'grams': 10, 'trade_horizon': '3d',
+               'reason': '日线修复基准有费后空间。', 'risk_note': '跌破退出价即复评。',
+               'entry_band': {'lower_buy_cny': 798, 'upper_buy_cny': 801, 'min_net_cny_per_gram': 1}}
+        weak = {'weak_target_cny': 802, 'risk_exit_cny': 795}
+
+        def publish(view, case):
+            with self.conn:
+                save(self.conn, 'codex', view, {'zheshang': {**raw, 'immediate_buy_case': case}},
+                     inputs, START, require_buy_payoff=True, require_daily_horizon=True, require_entry_band=True)
+            return accounts(self.conn, START, selected_bank='zheshang')[0]['advice'][0]
+
+        old = publish(1, weak)
+        self.assertEqual(old['action_status'], 'review_required')
+        self.assertTrue(any('较弱目标扣除本行卖费后已无收益空间' in check for check in old['checks']))
+        early = publish(2, {**weak, 'base_target_cny': 811})
+        self.assertEqual(early['action_status'], 'current', early['checks'])
+        self.assertEqual(early['publication_entry']['status'], 'ready')
+        unsafe = publish(3, {**weak, 'base_target_cny': 811, 'risk_exit_cny': 300})
+        self.assertEqual(unsafe['action_status'], 'review_required')
+        self.assertTrue(any('超过本户风险预算' in check for check in unsafe['checks']))
+
+    def test_entry_band_uses_latest_quote_at_publication_and_cannot_revive_after_a_breakdown(self):
+        self.update_quote(0, 800)
+        inputs = model_input(self.conn, START)
+        raw = {'action': 'buy', 'grams': 10, 'trade_horizon': '1d', 'valid_for_minutes': 120,
+               'immediate_buy_case': {'weak_target_cny': 810, 'risk_exit_cny': 790},
+               'entry_band': {'lower_buy_cny': 798, 'upper_buy_cny': 802, 'min_net_cny_per_gram': 3},
+               'reason': '按授权区间买入。', 'risk_note': '跌破区间重新复核。'}
+        self.update_quote(1, 801)
+        published = START + timedelta(minutes=1)
+        with self.conn:
+            save(self.conn, 'codex', 1, {'zheshang': raw}, inputs, published, require_buy_payoff=True,
+                 require_entry_band=True)
+
+        def latest(minutes):
+            return accounts(self.conn, START + timedelta(minutes=minutes), selected_bank='zheshang')[0]['advice'][0]
+
+        ready = latest(1)
+        self.assertEqual(ready['publication_entry']['status'], 'ready', ready)
+        self.assertEqual((ready['action_status'], ready['price_cny']), ('current', 802))
+        self.update_quote(2, 803)
+        paused = latest(2)
+        self.assertEqual(paused['entry_guard_status'], 'above_band')
+        self.assertTrue(paused['retest_reprice_needed'])
+        set_subscription(self.conn, 'codex:live_zheshang', True)
+        notifier = Mock()
+        notifier.send.return_value = True
+        limited_at = START + timedelta(minutes=2)
+        dispatch(self.store, notifier, notification_events(self.conn, 'codex', 1, now=limited_at), limited_at)
+        notifier.send.assert_not_called()
+        self.assertEqual(tuple(self.conn.execute('SELECT status,attempts FROM notification_outbox').fetchone()), ('pending',0))
+        self.update_quote(3, 801)
+        self.assertEqual(latest(3)['action_status'], 'current')
+        dispatch(self.store, notifier, [], START + timedelta(minutes=3))
+        notifier.send.assert_called_once()
+        self.assertIn('798–802 元/克', notifier.send.call_args.args[1])
+        self.update_quote(4, 797)
+        self.update_quote(5, 800)
+        self.assertEqual(latest(5)['entry_guard_status'], 'band_invalidated')
+
+    def test_entry_band_with_optimistic_fee_floor_is_rejected_at_its_upper_bound(self):
+        self.update_quote(0, 800)
+        raw = {'action': 'buy', 'grams': 10, 'trade_horizon': '1d',
+               'immediate_buy_case': {'weak_target_cny': 810, 'risk_exit_cny': 790},
+               'entry_band': {'lower_buy_cny': 798, 'upper_buy_cny': 804, 'min_net_cny_per_gram': 4},
+               'reason': '按授权区间买入。', 'risk_note': '跌破区间重新复核。'}
+        with self.conn:
+            save(self.conn, 'codex', 1, {'zheshang': raw}, model_input(self.conn, START), START,
+                 require_buy_payoff=True, require_entry_band=True)
+        blocked = accounts(self.conn, START, selected_bank='zheshang')[0]['advice'][0]
+        self.assertEqual(blocked['publication_entry']['status'], 'advice_validation_failed')
+        self.assertTrue(any('最低收益空间' in check for check in blocked['checks']))
+
     def test_tape_catches_an_inflight_loss_and_ignores_other_banks(self):
         self.update_quote(0, 806)
         self.update_quote(0, 804, bank='minsheng')
@@ -1233,7 +1356,33 @@ class BuyGuardTests(unittest.TestCase):
         self.observe_watch(advice, [(22, 807.0)])
         self.assertEqual(read(self.conn, 'codex')['pending'], [again])
 
-    def test_same_watch_can_review_a_new_pullback_after_cap_invalidation(self):
+    def test_above_cap_recovery_is_reviewed_but_requires_a_new_buy_band(self):
+        self.update_quote(0, 799.5)
+        advice = self.publish_watch(1, START, 800, max_buy_price=804)
+        self.observe_watch(advice, [(0, 799.5), (1, 805), (3, 806), (4, 807)])
+        now = START + timedelta(minutes=4)
+        event, = pending_events(self.conn, 'codex', now)
+        signal, = event['data']['routes']
+        self.assertTrue(signal['above_original_buy_cap'])
+        self.assertIn('超过原买价上限', event['reason'])
+
+        inputs = model_input(self.conn, now)
+        raw = {'action': 'buy', 'grams': 10, 'trade_horizon': '1d',
+               'immediate_buy_case': {'weak_target_cny': 819, 'risk_exit_cny': 795},
+               'reason': '回收后按新报价复核。', 'risk_note': '失守则停止新增。'}
+        with self.conn:
+            save(self.conn, 'codex', 2, {'zheshang': raw}, inputs, now,
+                 entry_routes={'zheshang': [signal]}, require_buy_payoff=True)
+        blocked = accounts(self.conn, now, selected_bank='zheshang')[0]['advice'][0]
+        self.assertEqual(blocked['action_status'], 'review_required')
+        self.assertTrue(any('给出买入区间' in check for check in blocked['checks']))
+        raw['entry_band'] = {'lower_buy_cny': 805, 'upper_buy_cny': 808, 'min_net_cny_per_gram': 4}
+        with self.conn:
+            save(self.conn, 'codex', 3, {'zheshang': raw}, inputs, now,
+                 entry_routes={'zheshang': [signal]}, require_buy_payoff=True, require_entry_band=True)
+        self.assertEqual(accounts(self.conn, now, selected_bank='zheshang')[0]['advice'][0]['action_status'], 'current')
+
+    def test_same_watch_can_review_a_new_pullback_after_recovery_is_lost(self):
         from monitor.jd_live_buy_guard import remember_reviewed_confirmations
 
         self.update_quote(0, 799.5)
@@ -1389,6 +1538,8 @@ class BuyGuardTests(unittest.TestCase):
         data.update(research_notes='测试', sources=[])
         data['live_account_advice'] = {'zheshang': {
             'action': 'buy', 'grams': 10, 'price_cny': 806, 'price_condition': 'at_or_below',
+            'immediate_buy_case': {'weak_target_cny': 815, 'risk_exit_cny': 795}, 'trade_horizon': '1d',
+            'entry_band': {'lower_buy_cny': 805.5, 'upper_buy_cny': 806, 'min_net_cny_per_gram': 2},
             'reason': '突破后首笔买入。', 'risk_note': '注意回落。',
             'suggested_orders': [],
             'position_path': {'target_position_pct': 2, 'boundary_scenario_index': None,

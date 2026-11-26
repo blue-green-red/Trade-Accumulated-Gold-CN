@@ -2,11 +2,26 @@ import unittest
 from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import Mock
-from monitor.ai_inputs import compact_context, market_context
+from monitor.ai_inputs import compact_context, market_context, without_live_horizon_anchors
 import test_four_account as fixtures
 
 
 class InputScopeTests(unittest.TestCase):
+    def test_live_prompt_omits_preset_statistics_and_previous_horizon(self):
+        prior = {'trade_horizon': '4h', 'reason': '4 小时目标',
+                 'reassessment': {'thesis_status': 'valid', 'price_basis': '4h 延伸'},
+                 'position_path': {'boundary_price_cny': 750, 'continuation': '4 小时后复评'},
+                 'review_conditions': [{'price_cny': 760, 'reason': '4h', 'buy_review': {'zone': {'basis': '4h'}}}]}
+        source = {'quote': {'buy_price_cny': 760}, 'recent_bank_quotes': {'swing_windows': {'4h': {}}},
+                  'aligned_market_windows': {'windows': {'4h': {}}}, 'previous_advice': [prior]}
+        context = {'live_readonly_accounts': {'accounts': {'zheshang': source}}}
+        visible = without_live_horizon_anchors(context)['live_readonly_accounts']['accounts']['zheshang']
+        self.assertNotIn('4h', repr(visible))
+        self.assertNotIn('4 小时', repr(visible))
+        self.assertEqual(visible['quote'], source['quote'])
+        self.assertEqual(visible['previous_advice'][0]['position_path']['boundary_price_cny'], 750)
+        self.assertIn('trade_horizon', prior)
+
     def test_plain_buy_touch_uses_archived_direction_and_current_bank_quote(self):
         from contextlib import closing
         import json

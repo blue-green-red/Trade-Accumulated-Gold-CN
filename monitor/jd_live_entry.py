@@ -2,7 +2,7 @@
 from typing import Literal,Optional
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel,Field
-from .trade_costs import number
+from .trade_costs import cost_reference,number
 from .jd_live_risk import quote_price,effect
 from .jd_live_conditions import stamp
 
@@ -71,6 +71,8 @@ def validate(value,source,now,require=False):
             if any(review.get(k) is None for k in ('entry_price_cny','target_price_cny','risk_exit_cny','grams','expires_at')):checks.append('推荐提前挂单须完整给出入场、目标、新增退出、数量和期限')
             fee=number(source.get('sell_fee_rate'))
             if fee is None or fee>=1:checks.append('本户卖费未知，无法核对候选收益风险')
+            elif entry is not None and (net_target:=cost_reference(target,fee)) and net_target['net_sell_price_cny']<=entry+1e-8:
+                checks.append('低位候选的目标扣除本行卖费后无收益空间')
             matching=[o for o in orders if same_order(review,o)]
             if not matching:checks.append('推荐评估缺少同参数限价买单')
             elif any(o.get('checks') for o in matching):checks.append('对应买单的报价、资金占用或期限需核对')

@@ -79,7 +79,7 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
                 return True
             account=rows[0];value={k:account.get(k) for k in LIVE_FIELDS}
             if section=='holdings':
-                value.update({k:account.get(k) for k in ('cash_balance_cny','cash_scope','holding_details')})
+                value.update({k:account.get(k) for k in ('cash_balance_cny','cash_scope','holding_details','tracked_tranches')})
             elif section=='advice':
                 value.update({k:account.get(k) for k in ('advice','pending_orders','review_status')})
                 from .jd_live_presentation import presentation

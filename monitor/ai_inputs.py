@@ -42,7 +42,7 @@ def compare_previous_pullbacks(account):
 def prepare_bank_entry_context(out, conn=None):
     from .jd_live_buy_guard import ENTRY_EVENT_PREFIX, plain_buy_observation, stored_price_condition
     from .jd_live_buy_watch import breakout_retest_price_status
-    from .jd_live_conditions import price_met, stamp
+    from .jd_live_conditions import price_met, stamp, zoned_pullback
     from .trade_costs import bank_review_unit_payoff, cost_reference, number
 
     accounts = (out.get('live_readonly_accounts') or {}).get('accounts', {})
@@ -80,7 +80,8 @@ def prepare_bank_entry_context(out, conn=None):
                 data['threshold_met_at_input']=price_met({'condition':data['condition'],'price_cny':threshold},buy)
             continue
         for route in data.get('routes', []):
-            for key in ('position_boundary_cny', 'signal_expires_at', 'source_advice_id', 'retest_price_status_at_input'):
+            for key in ('position_boundary_cny', 'signal_expires_at', 'source_advice_id', 'retest_price_status_at_input',
+                        'buy_cap_status_at_input'):
                 route.pop(key, None)
             confirmed = stamp(route.get('confirmed_at'))
             condition = route.get('condition_key')
@@ -109,7 +110,11 @@ def prepare_bank_entry_context(out, conn=None):
                 review = route.get('buy_review') or {}
                 zone = review.get('zone')
                 recovery, cap = number(review.get('recovery_price_cny')), number(review.get('max_buy_price_cny'))
-                if not zone or recovery is None or cap is None or not recovery <= buy <= cap:
+                if not zone or recovery is None or cap is None or buy < recovery:
+                    continue
+                if zoned_pullback(route):
+                    route['buy_cap_status_at_input'] = 'above_original_cap' if buy > cap else 'within_original_cap'
+                elif buy > cap:
                     continue
                 unit = bank_review_unit_payoff(buy, zone, fee,
                                                current_sell=quote.get('sell_price_cny'), holding=account.get('total_grams'))
@@ -211,4 +216,46 @@ def compact_context(context, conn=None):
                 if fill.get('reason'): fill['reason']=fill_cause(fill['reason'])
     for account in (out.get('live_readonly_accounts') or {}).get('accounts', {}).values():
         compact_live_history(account)
+    return out
+
+
+def without_live_horizon_anchors(context):
+    """Keep current facts and existing order terms available for a new decision."""
+    if not context.get('live_readonly_accounts'):
+        return context
+    out = deepcopy(context)
+    for key in ('jd_daily_samples', 'daily_trend_reference', 'daily_indicators', 'signals_tradingview'):
+        out.pop(key, None)
+    if isinstance(out.get('public_reference'), dict):
+        out['public_reference'].pop('mapped_levels', None)
+    for account in out['live_readonly_accounts'].get('accounts', {}).values():
+        for key in ('recent_bank_quotes', 'aligned_market_windows'):
+            account.pop(key, None)
+        for payoff in account.get('entry_review_payoffs_at_input', {}).values():
+            payoff.pop('earlier_sampled_sell_high_cny', None)
+            payoff.pop('at_earlier_sell_high_net_cny_per_gram', None)
+        for advice in account.get('previous_advice', []):
+            for key in ('trade_horizon', 'reason', 'buy_watch_expires_at'):
+                advice.pop(key, None)
+            if isinstance(advice.get('reassessment'), dict):
+                advice['reassessment'] = {'thesis_status': advice['reassessment'].get('thesis_status')}
+            for path in ('position_path', 'last_trade_advice'):
+                part = advice.get(path) or {}
+                part.pop('reason', None)
+                part.pop('continuation', None)
+            for category in ('downside_scenarios', 'limit_buy_reviews', 'review_conditions', 'suggested_orders'):
+                for item in advice.get(category, []):
+                    item.pop('basis', None)
+                    item.pop('reason', None)
+                    if zone := (item.get('buy_review') or {}).get('zone'):
+                        zone.pop('basis', None)
+    for event in out.get('trigger_events', []):
+        if (event.get('reason') or '').endswith(('分钟急涨','分钟急跌','分钟异动')):
+            event['reason'] = '国际现货黄金价格异动'
+        data = event.get('data') or {}
+        if data.get('bank'):
+            data.pop('reason', None)
+        for route in data.get('routes', []):
+            if zone := (route.get('buy_review') or {}).get('zone'):
+                zone.pop('basis', None)
     return out

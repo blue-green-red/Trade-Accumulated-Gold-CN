@@ -2,23 +2,28 @@
 import argparse
 import json
 from bisect import bisect_left, bisect_right
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from statistics import mean, median
 
 from .config import BJ, Settings
-from .jd_live_buy_watch import (BREAKOUT_MODES, MAX_GAP, WATCH_WINDOW, advance, advance_watch, archived_quote_samples, bank_breakout_condition,
+from .jd_live_buy_watch import (BREAKOUT_MODES, MAX_GAP, SWING_WINDOWS_HOURS, WATCH_WINDOW, advance, advance_watch, archived_quote_samples, bank_breakout_condition,
                                breakout_retest_price_status, buy_price_windows, earlier_bank_breakout, earlier_sampled_ranges,
                                eligible, utc_text,
                                plain_buy_discards, plain_buy_suppressions, watch_deadline, watch_routes)
-from .jd_live_conditions import archived_bank_quotes, condition_key, price_met, pullback_depth, stamp, zoned_pullback
+from .jd_live_conditions import advice_window_open, archived_bank_quotes, condition_key, price_met, pullback_depth, stamp, zoned_pullback
 from .jd_live_buy_guard import ENTRY_EVENT_PREFIX, confirmation_key, plain_buy_observation, stored_price_condition
+from .jd_live_horizon import trade_horizon_parts
 from .jd_live_size_audit import position_marks, position_sizes, summarize_position_sizes
 from .participation_audit import horizon_at, readonly
 from .trade_costs import bank_review_payoff, number
 from .trading_hours import trading_session
 
 GRAMS = 10
+INTRADAY_REVIEW_MINUTES = tuple(hours * 60 for hours in SWING_WINDOWS_HOURS)
+PRIMARY_HORIZONS = (*(f'{hours}h' for hours in SWING_WINDOWS_HOURS), '1d')
 DELAYED_HORIZON_WINDOW = timedelta(minutes=30)
+OPEN_ADVICE_END = datetime.max.replace(tzinfo=timezone.utc)
 
 
 def complete_sampling(start, end, points):
@@ -135,26 +140,31 @@ def market_earlier_breakout_windows(conn, bank, points, episodes, now):
                'complete': complete and now >= deadline}, entry, loss
 
 
-def market_breakout_horizon(points, times, entry, fee, now, *, minutes=None, days=None, loss_point=None):
+def market_exit_quote(points, times, anchor, now, *, minutes=None, days=None):
     if minutes is not None:
-        target = entry[1] + timedelta(minutes=minutes)
-        session = trading_session(target)
-        if not session['is_open']:
-            return unavailable('market_closed')
-        deadline = min(target + MAX_GAP, stamp(session['close_at']) - timedelta(microseconds=1))
+        target, deadline = intraday_horizon(anchor, minutes)
     else:
-        target, deadline = trading_horizon(entry[1], days)
+        target, deadline = trading_horizon(anchor, days)
+    if deadline is None:
+        return target, None, 'market_closed'
+    start, end = bisect_left(times, target), bisect_right(times, deadline)
+    quote = next((point for point in points[start:end] if point[1] <= min(now, deadline)), None)
+    status = 'valued' if quote else 'pending' if now < deadline else 'horizon_quote_missing'
+    return target, quote, status
+
+
+def market_breakout_horizon(points, times, entry, fee, now, *, minutes=None, days=None, loss_point=None):
+    target, exit_point, status = market_exit_quote(points, times, entry[1], now, minutes=minutes, days=days)
+    if status == 'market_closed':
+        return unavailable(status)
     loss_exit = {}
     if loss_point and entry[1] < loss_point[1] <= target:
         loss_exit['exit_on_breakout_loss'] = {'observed_at': utc_text(loss_point[1]), 'sell_cny': loss_point[3],
                                              'net_cny': round(loss_point[3] * (1 - fee) - entry[2], 2)}
-    start = bisect_left(times, entry[0])
-    horizon = bisect_left(times, target, start)
-    exit_point = next((point for point in points[horizon:bisect_right(times, deadline, horizon)]
-                       if point[1] <= min(now, deadline)), None)
     if not exit_point:
-        return {**unavailable('pending' if now < deadline else 'horizon_quote_missing'), **loss_exit}
-    end = bisect_right(times, exit_point[0], horizon)
+        return {**unavailable(status), **loss_exit}
+    start = bisect_left(times, entry[0])
+    end = bisect_right(times, exit_point[0], start)
     samples = points[start:end]
     outcome = mark(entry, exit_point, fee, samples, 1)
     outcome.update(gross_price_change_cny=round(exit_point[3] - entry[2], 2),
@@ -165,12 +175,40 @@ def market_breakout_horizon(points, times, entry, fee, now, *, minutes=None, day
     return outcome
 
 
+def paired_breakout_outcomes(points, times, episodes, horizons, fee, now):
+    """Compare the two entries against waiting and the exact same later bank sell quote."""
+    result = {}
+    for label in PRIMARY_HORIZONS:
+        cases = []
+        for _, began, entries, _, _ in episodes:
+            if not all(mode in entries for mode in BREAKOUT_MODES):
+                continue
+            common_anchor = max(entries[mode][1] for mode in BREAKOUT_MODES)
+            target, exit_point, status = market_exit_quote(points, times, common_anchor, now, **horizons[label])
+            case = {'breakout_at': utc_text(began), 'target_at': utc_text(target),
+                    'status': 'fee_unknown' if fee is None else status}
+            if exit_point and fee is not None:
+                sell = exit_point[3]
+                nets = {mode: round(sell * (1 - fee) - entries[mode][2], 8) for mode in BREAKOUT_MODES}
+                case.update(exit_observed_at=utc_text(exit_point[1]), exit_sell_cny_per_gram=sell,
+                            net_cny_per_gram={**nets, 'wait': 0.0})
+            cases.append(case)
+        observed = [row['net_cny_per_gram'] for row in cases if row['status'] == 'valued']
+        result[label] = {'valued': len(observed),
+                         'positive_vs_wait': {mode: sum(net[mode] > 0 for net in observed) for mode in BREAKOUT_MODES},
+                         'cases': cases}
+    return result
+
+
 def market_breakout_summary(observed):
     complete = [row for row in observed if row['sampled_best_net_cny'] is not None]
+    net_values = [row['net_cny_per_gram'] for row in observed]
     losses = [row['exit_on_breakout_loss']['net_cny'] - row['net_cny']
               for row in observed if 'exit_on_breakout_loss' in row]
     return {'valued': len(observed), 'full_path_samples': len(complete),
-            'positive_at_horizon': sum(row['net_cny'] > 0 for row in observed),
+            'positive_at_horizon': sum(net > 0 for net in net_values),
+            'mean_net_cny_per_gram': round(mean(net_values), 4) if net_values else None,
+            'median_net_cny_per_gram': round(median(net_values), 4) if net_values else None,
             'rallied_at_horizon_before_fee': sum(row['gross_price_change_cny'] > 0 for row in observed),
             'rallied_at_horizon_but_not_profit_after_fee': sum(row['gross_price_change_cny'] > 0 and row['net_cny'] <= 0
                                                              for row in observed),
@@ -191,7 +229,8 @@ def market_breakout_baseline(conn, bank, now, fee):
     points = list(observable_quotes(point for point in tape
                                     if point[1] - point[0] <= MAX_GAP and trading_session(point[0])['is_open']))
     times = [point[0] for point in points]
-    horizons = {'15m': {'minutes': 15}, '60m': {'minutes': 60}, '1d': {'days': 1}, '3d': {'days': 3}}
+    horizons = {**{f'{minutes // 60}h': {'minutes': minutes} for minutes in INTRADAY_REVIEW_MINUTES},
+                '1d': {'days': 1}, '15m': {'minutes': 15}, '60m': {'minutes': 60}, '3d': {'days': 3}}
     cases = []
     endings = defaultdict(int)
     unconfirmed_endings = defaultdict(int)
@@ -229,6 +268,7 @@ def market_breakout_baseline(conn, bank, now, fee):
     both = [pair for pair in paired.values() if len(pair) == 2]
     differences = [pair['breakout_continuation'] - pair['breakout_retest'] for pair in both]
     return {'from': utc_text(since), 'to': utc_text(now), 'fee_rate': fee, 'cases': cases, 'by_branch': by_branch,
+            'paired_at_common_exit': paired_breakout_outcomes(points, times, episodes, horizons, fee, now),
             'episode_endings': endings, 'unconfirmed_episode_endings': unconfirmed_endings,
             'earlier_high_windows': earlier_windows,
             'paired_entry_prices': {'episodes': len(both), 'retest_lower': sum(diff > 0 for diff in differences),
@@ -274,6 +314,7 @@ def entries(value, published, expires, quotes, now, *, grams=GRAMS, breakout_mod
     actionable = list(observable_quotes(p for p in quotes if published <= p[0] <= p[1] < last_deadline and p[1] <= now))
     states = [{} for _ in routes]
     unfunded = []
+    repricings = {}
     rejected_episodes = defaultdict(set)
     for point in actionable:
         if watch_end and boundary is not None and point[3] <= boundary:
@@ -296,6 +337,13 @@ def entries(value, published, expires, quotes, now, *, grams=GRAMS, breakout_mod
                 if recovery := states[i].get('after_floor_loss'):
                     progress['after_floor_loss'] = recovery
             if states[i].get('stage') == 'confirmed':
+                if zoned_pullback(route) and point[2] > route['buy_review']['max_buy_price_cny']:
+                    episode = states[i]['confirmed_at']
+                    repricings.setdefault((i, episode), {'confirmed_at': episode, 'quoted_at': utc_text(point[0]),
+                        'buy_cny_per_gram': point[2], 'original_buy_cap_cny': route['buy_review']['max_buy_price_cny']})
+                    if progress is not None:
+                        progress['over_cap_confirmations'] = list(repricings.values())
+                    continue
                 episode = states[i].get('touched_at') or states[i]['confirmed_at']
                 if rejected and episode in rejected:
                     continue
@@ -313,6 +361,8 @@ def entries(value, published, expires, quotes, now, *, grams=GRAMS, breakout_mod
             break
     if blocked or len(rejected_episodes) == len(routes):
         status = blocked or 'insufficient_input_cash'
+    elif repricings:
+        status = 'reprice_required'
     elif now < last_deadline:
         status = 'pending'
     elif not actionable or not complete_sampling(published, last_deadline, actionable):
@@ -320,6 +370,8 @@ def entries(value, published, expires, quotes, now, *, grams=GRAMS, breakout_mod
     else:
         status = 'insufficient_input_cash' if unfunded else 'no_confirmation'
     confirmation = unavailable(status)
+    if repricings:
+        confirmation['over_cap_confirmations'] = list(repricings.values())
     if unfunded:
         confirmation['observed_price_confirmations'] = unfunded
     return immediate, confirmation, None
@@ -370,12 +422,24 @@ def trading_horizon(anchor, days):
     return target, deadline
 
 
-def evaluate_entries(immediate, confirmed, branch, published, fee, quotes, now, grams):
+def intraday_horizon(anchor, minutes):
+    target = anchor + timedelta(minutes=minutes)
+    session = trading_session(target)
+    if not session['is_open']:
+        return target, None
+    return target, min(target + MAX_GAP, stamp(session['close_at']) - timedelta(microseconds=1))
+
+
+def evaluate_entries(immediate, confirmed, branch, published, fee, quotes, now, grams, *, intraday=False):
     horizons = []
-    for days in (1, 3):
-        target, deadline = trading_horizon(published, days)
-        exit_quote = next(observable_quotes(p for p in quotes if target <= p[0] <= p[1] <= min(now, deadline)), None)
-        row = {'trading_days': days, 'target_at': target.isoformat(), 'wait': {'status': 'valued', 'net_cny': 0.0}}
+    field, periods, horizon = (('minutes', INTRADAY_REVIEW_MINUTES, intraday_horizon) if intraday else
+                               ('trading_days', (1, 3), trading_horizon))
+    for period in periods:
+        target, deadline = horizon(published, period)
+        exit_quote = None
+        if deadline is not None:
+            exit_quote = next(observable_quotes(p for p in quotes if target <= p[0] <= p[1] <= min(now, deadline)), None)
+        row = {field: period, 'target_at': target.isoformat(), 'wait': {'status': 'valued', 'net_cny': 0.0}}
         if branch:
             row['confirmation_branch'] = branch
         if exit_quote:
@@ -383,8 +447,9 @@ def evaluate_entries(immediate, confirmed, branch, published, fee, quotes, now, 
         for label, entry in ((f'immediate_{grams:g}g', immediate), (f'confirmed_{grams:g}g', confirmed)):
             if not isinstance(entry, dict) and entry[1] > target:
                 result = {'status': 'no_entry_by_horizon', 'net_cny': 0.0}
-            elif exit_quote is None and now < deadline and not isinstance(entry, dict):
-                result = unavailable('pending')
+            elif exit_quote is None and not isinstance(entry, dict):
+                result = (unavailable('market_closed') if deadline is None else
+                          unavailable('pending') if now < deadline else mark(entry, None, fee, quotes, grams))
             else:
                 result = mark(entry, exit_quote, fee, quotes, grams)
             if result['status'] == 'no_confirmation':
@@ -398,9 +463,108 @@ def evaluate_entries(immediate, confirmed, branch, published, fee, quotes, now, 
     return horizons
 
 
-def evaluate(value, published, expires, quotes, now, *, grams=GRAMS):
+def evaluate(value, published, expires, quotes, now, *, grams=GRAMS, intraday=False):
     immediate, confirmed, branch = entries(value, published, expires, quotes, now, grams=grams)
-    return evaluate_entries(immediate, confirmed, branch, published, number(value.get('input_sell_fee_rate')), quotes, now, grams)
+    return evaluate_entries(immediate, confirmed, branch, published, number(value.get('input_sell_fee_rate')), quotes, now,
+                            grams, intraday=intraday)
+
+
+def entry_window_comparison(value, published, expires, quotes, now):
+    """Compare the authorized band and an input-price cap on one quote and exit tape."""
+    from .jd_live_entry_band import entry_band_status
+    from .jd_live_semantics import blocking_checks
+    from .trade_costs import bank_review_unit_payoff
+
+    if ((value.get('input_data_status') or {}).get('account') != 'fresh'
+            or value.get('input_quote_status') != 'fresh'):
+        return {'status': 'input_data_unavailable'}
+    if value.get('action') != 'buy':
+        return {'status': 'strategy_wait' if value.get('action') in ('hold', 'wait') else 'outside_buy_scope'}
+    if blocking_checks(value):
+        return {'status': 'advice_validation_failed'}
+    if not value.get('entry_band'):
+        return {'status': 'legacy_without_band'}
+    fee = number(value.get('input_sell_fee_rate'))
+    input_price = number(value.get('input_buy_quote_cny'))
+    grams = number(value.get('grams'))
+    cash = number(value.get('input_participation_cash_cny'))
+    if fee is None or not input_price or not grams or cash is None:
+        return {'status': 'input_data_unavailable'}
+    deadline = min(expires, published + timedelta(minutes=15))
+    points = list(observable_quotes(q for q in quotes if q[0] <= q[1] <= q[0] + MAX_GAP and q[1] <= now))
+    sample = [q for q in points if published <= q[0] and q[1] < deadline]
+    if not sample:
+        return {'status': 'pending' if now < deadline else 'publication_quote_missing'}
+    entries_by_method = {'input_price_cap': None, 'authorized_band': None}
+    first_status = entry_band_status(value, sample[0][2], sample[0][3], fee)
+    for point in sample:
+        state = entry_band_status(value, point[2], point[3], fee)
+        if state in ('below_band', 'exit_boundary'):
+            break
+        if state != 'in_band' or point[2] * grams > cash + 1e-8:
+            continue
+        if entries_by_method['authorized_band'] is None:
+            entries_by_method['authorized_band'] = point
+        if point[2] <= input_price and entries_by_method['input_price_cap'] is None:
+            entries_by_method['input_price_cap'] = point
+    periods = {'2h': {'minutes': 120}, '4h': {'minutes': 240}, '1d': {'days': 1}}
+    outcomes = {}
+    times = [q[0] for q in points]
+    for label, period in periods.items():
+        _, exit_quote, status = market_exit_quote(points, times, published, now, **period)
+        if not exit_quote:
+            outcomes[label] = unavailable(status)
+            continue
+        values = {method: mark(entry, exit_quote, fee, points, grams)['net_cny_per_gram'] if entry else 0.
+                  for method, entry in entries_by_method.items()}
+        outcomes[label] = {'status': 'valued', 'net_cny_per_gram': {**values, 'wait': 0.}}
+    return {'status': 'compared', 'first_quote_status': first_status,
+            'entries': {method: utc_text(point[1]) if point else None for method, point in entries_by_method.items()},
+            'outcomes': outcomes}
+
+
+def selected_horizon_outcome(value, published, expires, quotes, now):
+    """Mark the actual advised buy size at its selected horizon when entry is reproducible."""
+    from .jd_live_semantics import blocking_checks
+
+    horizon = trade_horizon_parts(value.get('trade_horizon'))
+    if horizon is None:
+        return unavailable('horizon_not_recorded')
+    if value.get('action') != 'buy':
+        return unavailable('no_immediate_buy')
+    grams = number(value.get('grams'))
+    if not grams or blocking_checks(value):
+        return unavailable('advice_not_actionable')
+    entry, _, _ = entries(value, published, expires, quotes, now, grams=grams)
+    if isinstance(entry, dict):
+        return entry
+    if value.get('price_condition') in ('at_or_above', 'at_or_below'):
+        limit = number(value.get('price_cny'))
+        if not limit or not price_met({'condition': value['price_condition'], 'price_cny': limit}, entry[2]):
+            return unavailable('price_condition_not_met')
+    fee = number(value.get('input_sell_fee_rate'))
+    from .jd_live_entry_band import entry_band_status
+    if (state := entry_band_status(value, entry[2], entry[3], fee)) not in ('no_band', 'in_band'):
+        return unavailable(state)
+    if case := value.get('immediate_buy_case'):
+        from .trade_costs import immediate_buy_unit_payoff
+        payoff = immediate_buy_unit_payoff(entry[2], case, fee)
+        if not payoff or payoff['decision_target_net_cny_per_gram'] <= 0 or entry[3] <= case['risk_exit_cny']:
+            return unavailable('entry_payoff_no_longer_valid')
+    amount, unit = horizon
+    elapsed = now - entry[1]
+    if unit == 'd':
+        if elapsed.days < amount:
+            return unavailable('pending')
+        period = {'days': amount}
+    else:
+        minutes = amount * (60 if unit == 'h' else 1)
+        if elapsed.total_seconds() < minutes * 60:
+            return unavailable('pending')
+        period = {'minutes': minutes}
+    points = list(observable_quotes(q for q in quotes if q[0] <= q[1] <= q[0] + MAX_GAP))
+    _, exit_quote, status = market_exit_quote(points, [q[0] for q in points], entry[1], now, **period)
+    return mark(entry, exit_quote, fee, points, grams) if exit_quote else unavailable(status)
 
 
 def replay_one_branch(value, condition, mode, published, expires, quotes, now, grams):
@@ -413,6 +577,7 @@ def replay_one_branch(value, condition, mode, published, expires, quotes, now, g
     if gap is not None:
         progress['closest_trigger_gap_cny_per_gram'] = round(gap,2)
     outcomes = evaluate_entries(immediate, confirmation, branch, published, fee, quotes, now, grams)
+    intraday = evaluate_entries(immediate, confirmation, branch, published, fee, quotes, now, grams, intraday=True)
     key = f'confirmed_{grams:g}g'
     evidence = (confirmation if isinstance(confirmation, dict) else
                 {'status': 'confirmed', 'quoted_at': utc_text(confirmation[0]),
@@ -421,6 +586,8 @@ def replay_one_branch(value, condition, mode, published, expires, quotes, now, g
         evidence['earlier_unfunded_confirmations'] = earlier
     return {'branch': branch, 'threshold_cny': condition['price_cny'], 'confirmation': evidence,
             'observation_progress': progress,
+            'intraday_horizons': [{'minutes': row['minutes'], 'target_at': row['target_at'], key: row[key]}
+                                  for row in intraday],
             'horizons': [{'trading_days': row['trading_days'], 'target_at': row['target_at'],
                           key: row[key]} for row in outcomes]}
 
@@ -679,11 +846,9 @@ def followup_quote(conn, bank, confirmed, price, minutes, now, *, fee=None, publ
     result = {'minutes': minutes}
     if not confirmed or price is None:
         return {**result, 'status': 'signal_unavailable'}
-    target = (stamp(confirmed_quote[3]) if confirmed_quote else confirmed) + timedelta(minutes=minutes)
-    session = trading_session(target)
-    if not session['is_open']:
+    target, deadline = intraday_horizon(stamp(confirmed_quote[3]) if confirmed_quote else confirmed, minutes)
+    if deadline is None:
         return {**result, 'status': 'market_closed'}
-    deadline = min(target + MAX_GAP, stamp(session['close_at']) - timedelta(microseconds=1))
     quote = first_review_quote(conn, bank, target, min(deadline, now), archive)
     if not quote:
         return {**result, 'status': 'pending' if now < deadline else 'quote_missing'}
@@ -921,8 +1086,7 @@ def observed_reviews(conn, bank, model, limit, now, *, grams=GRAMS, bank_inputs=
                 sizing = None
                 if confirmed_quote and mark and path_outcome in (
                         'buy_suggested', 'conditional_buy_suggested', 'no_buy_suggested', 'not_buy_basis'):
-                    expiry = stamp(expires)
-                    if expiry and stamp(mark[3]) < expiry and trading_session(stamp(mark[0]))['is_open']:
+                    if advice_window_open(expires, stamp(mark[3])) and trading_session(stamp(mark[0]))['is_open']:
                         sizing = position_sizes(value, account, mark[1], fee, route)
                 usable_sizing = sizing if sizing and sizing['status'] == 'available' else None
                 path = {
@@ -942,7 +1106,7 @@ def observed_reviews(conn, bank, model, limit, now, *, grams=GRAMS, bank_inputs=
                                                        published=released, publication_quote=mark, grams=grams,
                                                        entry_checks=entry_checks, confirmed_quote=confirmed_quote,
                                                        archive=archive, sizing=usable_sizing)
-                                        for minutes in (15, 60)],
+                                        for minutes in (15, 60, *INTRADAY_REVIEW_MINUTES)],
                     'trading_day_followups': observed_review_horizons(conn, bank, confirmed, price, fee,
                                                                      released, mark, now, grams=grams,
                                                                      entry_checks=entry_checks,
@@ -1041,7 +1205,8 @@ def plain_buy_quote_observations(advice_id, value, published, expires, quotes, n
     for condition in conditions:
         threshold = condition['price_cny']
         direction = condition['condition']
-        row = {'condition': direction, 'threshold_cny': threshold, 'expires_at': utc_text(expires),
+        row = {'condition': direction, 'threshold_cny': threshold,
+               'expires_at': utc_text(expires) if expires != OPEN_ADVICE_END else None,
                'quote_samples': len(points)}
         gap = None
         if points:
@@ -1100,8 +1265,12 @@ def report(conn, bank, model, limit, now, *, grams=GRAMS):
     recent = conn.execute('SELECT id,created_at,expires_at,advice_json,view_id FROM jd_live_advice '
                           'WHERE bank=? AND analyst=? AND julianday(created_at)<=julianday(?) '
                           'ORDER BY id DESC LIMIT ?', (bank, model, utc_text(now), limit + 1)).fetchall()
-    history = [(advice_id, published, end, json.loads(raw), view_id) for advice_id, created, expires, raw, view_id in recent
-               if (published := stamp(created)) and (end := stamp(expires)) and published <= now]
+    history = []
+    for advice_id, created, expires, raw, view_id in recent:
+        published = stamp(created)
+        end = stamp(expires) if expires is not None else history[-1][1] if history else OPEN_ADVICE_END
+        if published and published <= now and end:
+            history.append((advice_id, published, end, json.loads(raw), view_id))
     windows = pullback_observation_windows(reversed(history))
     next_publications = {older[0]: newer[1] for newer, older in zip(history, history[1:])}
     bank_inputs = []
@@ -1138,8 +1307,17 @@ def report(conn, bank, model, limit, now, *, grams=GRAMS):
             for condition in value['review_conditions']:
                 if depth := pullback_depth(condition, archived_quotes, value.get('input_quote_at'), published):
                     condition['pullback_depth'] = depth
+        immediate, confirmed, branch = entries(value, published, end, points, now, grams=grams)
+        fee = number(value.get('input_sell_fee_rate'))
         cases.append({'advice_id': advice_id, 'published_at': published.isoformat(),
-                      'horizons': evaluate(value, published, end, points, now, grams=grams),
+                      'advice_trade_horizon': value.get('trade_horizon'),
+                      'publication_entry': value.get('publication_entry'),
+                      'entry_window_comparison': entry_window_comparison(
+                          value, published, min(end, next_publications.get(advice_id, end)), points, now),
+                      'selected_horizon_outcome': selected_horizon_outcome(value, published, end, points, now),
+                      'horizons': evaluate_entries(immediate, confirmed, branch, published, fee, points, now, grams),
+                      'intraday_horizons': evaluate_entries(immediate, confirmed, branch, published, fee, points, now,
+                                                           grams, intraday=True),
                       'plain_buy_quote_observations': plain_buy_quote_observations(
                           advice_id, value, published, min(end, next_publications.get(advice_id, end)), points, now,
                           plain_reviews, bank_inputs, markers=queue_markers, discards=plain_discards,
@@ -1152,7 +1330,34 @@ def report(conn, bank, model, limit, now, *, grams=GRAMS):
         AND fee>=0 AND fee<1 ORDER BY id DESC LIMIT 1""", (bank, model, utc_text(now))).fetchone() or (None, None)
     market_breakouts = market_breakout_baseline(conn, bank, now, fee_reference[1])
     market_breakouts['fee_reference_advice_id'] = fee_reference[0]
-    return {'bank': bank, 'model': model, 'as_of': now.isoformat(), 'grams': grams, 'cases': cases,
+    selected = {}
+    recorded = (case['advice_trade_horizon'] for case in cases if trade_horizon_parts(case['advice_trade_horizon']))
+    for horizon in dict.fromkeys((*PRIMARY_HORIZONS, *recorded)):
+        values = [case['selected_horizon_outcome']['net_cny_per_gram'] for case in cases
+                  if case['advice_trade_horizon'] == horizon and case['selected_horizon_outcome']['status'] == 'valued']
+        selected[horizon] = {'valued': len(values), 'positive': sum(value > 0 for value in values),
+                             'mean_net_cny_per_gram': round(mean(values), 4) if values else None}
+    windows = [case['entry_window_comparison'] for case in cases]
+    paired = {}
+    for horizon in PRIMARY_HORIZONS:
+        results = [(case['outcomes'][horizon], case['entries']) for case in windows if case['status'] == 'compared'
+                   and case['outcomes'][horizon]['status'] == 'valued' and any(case['entries'].values())]
+        deltas = [result['net_cny_per_gram']['authorized_band'] - result['net_cny_per_gram']['input_price_cap']
+                  for result, _ in results]
+        extra = [result['net_cny_per_gram']['authorized_band'] for result, entries in results
+                 if entries['authorized_band'] and not entries['input_price_cap']]
+        paired[horizon] = {'valued': len(results), 'better': sum(delta > 0 for delta in deltas),
+                           'worse': sum(delta < 0 for delta in deltas),
+                           'additional_profitable_entries': sum(net > 0 for net in extra),
+                           'additional_losing_entries': sum(net < 0 for net in extra),
+                           'mean_delta_cny_per_gram': round(mean(deltas), 4) if deltas else None}
+    return {'bank': bank, 'model': model, 'as_of': now.isoformat(), 'grams': grams,
+            'selected_horizon_summary': selected,
+            'entry_window_summary': {'statuses': dict(Counter(row['status'] for row in windows)),
+                                     'publication_statuses': dict(Counter(case['publication_entry']['status']
+                                         for case in cases if case['publication_entry'])),
+                                     'paired': paired},
+            'primary_horizons': PRIMARY_HORIZONS, 'cases': cases,
             'observed_reviews': observed, 'market_breakout_baseline': market_breakouts}
 
 

@@ -1,6 +1,8 @@
 """Read and navigate the signed-in JD Finance desktop app on Windows."""
 import ctypes
 import json
+import logging
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -10,6 +12,9 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from .jd_live_readonly import PRODUCTS, age, enabled_banks, number, record_failure, record_success
+from .trade_costs import number as fee_number
+
+log = logging.getLogger(__name__)
 
 try:
     from _ctypes import COMError
@@ -18,13 +23,16 @@ except ImportError:
 else:
     UI_READ_ERRORS = (COMError,)
 
+UI_RETRY_DELAYS = (0, 1, 2)
 WINDOW_NAME = "京东金融"
+SW_SHOWNOACTIVATE = 4
 SOURCE = "desktop"
 PROVIDER = "https://dingpan.jd.com"
 PRODUCT_PATH = "/finance-gold/gold-standard/home/"
 DISPLAY_PRICE = {"zheshang": "浙商实时金价", "minsheng": "民生实时金价"}
 PAYMENT_BANK = {"zheshang": "浙商银行", "minsheng": "民生银行"}
 CASH_SOURCE = "jd_desktop_gold_account"
+STANDARD_SELL_FEE_RATE = 0.004
 ORDERS_PATH = "/fg/limit-trade/home/"
 MARKET_PANELS = {
     "market_buy": ("买入", "bottom-view-wrap-btngroup__btn--buy", "立即买入"),
@@ -66,6 +74,15 @@ def gram_text(value):
 def field_grams(labels):
     if len(labels) == 1 and DECIMAL.fullmatch(labels[0]):
         return Decimal(labels[0].replace(",", ""))
+    return None
+
+
+def buy_gram_rule(labels):
+    match = BUY_GRAM_RULE.fullmatch(labels[0]) if labels and len(labels) == 1 else None
+    if match:
+        minimum, step = map(Decimal, match.groups())
+        if gram_text(minimum) and gram_text(step):
+            return minimum, step
     return None
 
 
@@ -148,6 +165,9 @@ def parse_product(labels, bank, observed_at, cash=None):
     frozen = value_after(labels, "冻结克重")
     if ((sellable or 0) + (frozen or 0)) > total + 0.0001:
         raise ValueError("Inconsistent desktop holdings")
+    quote = {"buy_price_cny": price, "sell_price_cny": price, "quoted_at": observed_at,
+             "time_basis": "desktop_observation"} if price else None
+    fee = fee_number(os.environ.get(f"GOLD_JD_DESKTOP_{bank.upper()}_SELL_FEE_RATE", STANDARD_SELL_FEE_RATE))
     return {
         "source": SOURCE,
         "product_sku": PRODUCTS[bank][0],
@@ -160,9 +180,12 @@ def parse_product(labels, bank, observed_at, cash=None):
         "cash_source": CASH_SOURCE if cash is not None else "unknown",
         "cash_scope": "bank_gold_electronic_account_not_linked_bank_card" if cash is not None else None,
         "display_price": {"price_cny": price, "observed_at": observed_at} if price else None,
+        "quote": quote,
+        "sell_fee_rate": fee if fee is not None and fee < 1 else None,
         "coverage": {"account": "available", "cash_balance": "available" if cash is not None else "not_visible",
-                     "pending_orders": "not_visible", "quote": "not_visible"},
-        "component_times": {"account": observed_at, **({"cash_balance": observed_at} if cash is not None else {})},
+                     "pending_orders": "not_visible", "quote": "available" if quote else "not_visible"},
+        "component_times": {"account": observed_at, **({"cash_balance": observed_at} if cash is not None else {}),
+                            **({"quote": observed_at} if quote else {})},
     }
 
 
@@ -170,7 +193,14 @@ class DesktopReader:
     """Scope data reads and panel navigation to the identified product document."""
 
     def __init__(self):
+        from ctypes import wintypes
         from comtypes.client import CreateObject, GetModule
+
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.user32.IsIconic.argtypes = (wintypes.HWND,)
+        self.user32.IsIconic.restype = wintypes.BOOL
+        self.user32.ShowWindowAsync.argtypes = (wintypes.HWND, ctypes.c_int)
+        self.user32.ShowWindowAsync.restype = wintypes.BOOL
 
         GetModule("UIAutomationCore.dll")
         from comtypes.gen import UIAutomationClient as uia
@@ -197,13 +227,33 @@ class DesktopReader:
         uia, client = self.uia, self.client
         document = client.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_DocumentControlTypeId)
         for window in self.windows():
-            for page in self.elements(window, uia.TreeScope_Descendants, document):
-                url = page.GetCurrentPropertyValue(uia.UIA_ValueValuePropertyId)
-                if not isinstance(url, str):
-                    continue
-                bank = next((bank for bank in banks if product_matches(url, bank, path)), None)
-                if bank is not None and not page.CurrentIsOffscreen:
-                    yield bank, page
+            hwnd = window.CurrentNativeWindowHandle
+            if not hwnd or not self.user32.IsIconic(hwnd):
+                yield from self.visible_products(window, document, banks, path)
+                continue
+            if not self.user32.ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE):
+                continue
+
+            def restored_products():
+                if self.user32.IsIconic(hwnd):
+                    return []
+                # The embedded web view can rebuild its UI Automation tree on restore.
+                fresh_window = client.ElementFromHandle(hwnd)
+                return list(self.visible_products(fresh_window, document, banks, path))
+
+            pages = wait_for(restored_products, bool)
+            if pages:
+                yield from pages
+
+    def visible_products(self, window, document, banks, path):
+        uia = self.uia
+        for page in self.elements(window, uia.TreeScope_Descendants, document):
+            url = page.GetCurrentPropertyValue(uia.UIA_ValueValuePropertyId)
+            if not isinstance(url, str):
+                continue
+            bank = next((bank for bank in banks if product_matches(url, bank, path)), None)
+            if bank is not None and not page.CurrentIsOffscreen:
+                yield bank, page
 
     def labels(self, page):
         uia = self.uia
@@ -465,17 +515,20 @@ class DesktopReader:
         if not ready:
             raise ValueError("Requested review page could not be verified")
         if action == "market_buy":
-            choice = wait_for(lambda: self.buy_weight_choice(bank), lambda value: value[0] is not None)
-            if choice is None:
-                raise ValueError("The buy weight tab could not be identified")
-            tab, selected = choice
-            if not selected:
-                self.invoke(tab)
-                if not wait_for(lambda: self.buy_weight_choice(bank)[1], bool):
-                    raise ValueError("The buy weight mode could not be verified")
+            self.select_buy_weight(bank)
             return "grams"
         if action == "market_sell":
             return self.select_sell_coupon(bank)
+
+    def select_buy_weight(self, bank):
+        choice = wait_for(lambda: self.buy_weight_choice(bank), lambda value: value[0] is not None)
+        if choice is None:
+            raise ValueError("The buy weight tab could not be identified")
+        tab, selected = choice
+        if not selected:
+            self.invoke(tab)
+            if not wait_for(lambda: self.buy_weight_choice(bank)[1], bool):
+                raise ValueError("The buy weight mode could not be verified")
 
     def gram_field(self, bank, action):
         dialog = self.market_dialog(bank, action)
@@ -514,6 +567,8 @@ class DesktopReader:
         price = value_after(self.labels(dialog), DISPLAY_PRICE[bank] + "(元/克)")
         if not price:
             return False
+        if "minimum_price_cny" in plan and price < plan["minimum_price_cny"]:
+            return False
         condition, limit = plan["price_condition"], plan["price_cny"]
         if condition == "at_or_below":
             return price <= limit
@@ -540,11 +595,11 @@ class DesktopReader:
             if not self.form_price_matches(bank, action, plan):
                 return reject("price_unmet")
             if action == "market_buy":
-                rule = BUY_GRAM_RULE.fullmatch(initial[0]) if len(initial) == 1 else None
+                rule = buy_gram_rule(initial)
                 if rule is None:
                     return reject("quantity_unavailable")
-                minimum, step = map(Decimal, rule.groups())
-                if grams < minimum or step <= 0 or (grams - minimum) % step:
+                minimum, step = rule
+                if grams < minimum or (grams - minimum) % step:
                     return reject("quantity_unavailable")
                 cash = parse_cash_panel(labels, bank)
                 price = value_after(labels, DISPLAY_PRICE[bank] + "(元/克)")
@@ -639,24 +694,59 @@ class DesktopReader:
             raise ValueError("Cannot identify one back control")
         self.invoke(matches[0])
 
+    def return_from_orders(self, bank):
+        pages = list(self.products((bank,), ORDERS_PATH))
+        if not pages:
+            return
+        if len(pages) != 1:
+            raise ValueError("Cannot identify one conditional order page")
+        _, page = pages[0]
+        if self.labels(page)[:len(ORDER_TABS)] != list(ORDER_TABS.values()) or self.dialogs(page):
+            raise ValueError("The conditional order page cannot be safely closed")
+        self.close_orders_panel(bank)
+        if not wait_for(lambda: not list(self.products((bank,), ORDERS_PATH))
+                        and len(list(self.products((bank,)))) == 1, bool):
+            raise ValueError("Could not verify the gold product page after returning")
+
     def refresh_panels(self, bank):
         """Fetch supplemental data and return to the landing page when possible."""
         values = {}
         now = lambda: datetime.now(timezone.utc).isoformat()
-        try:
-            self.open_buy_panel(bank)
+
+        def read_cash():
+            self.return_from_orders(bank)
+            buy_already_open = self.market_panel_visible(bank, "market_buy")
+            if not buy_already_open:
+                self.open_buy_panel(bank)
             try:
                 snapshot = wait_for(lambda: self.read((bank,), now()).get(bank, {}),
                                     lambda result: result.get("cash_cny") is not None)
                 if snapshot:
                     values["cash"] = (snapshot["cash_cny"], snapshot["component_times"]["cash_balance"])
+                if not buy_already_open:
+                    self.select_buy_weight(bank)
+                    rule = wait_for(lambda: buy_gram_rule(self.gram_input_labels(bank, "market_buy")), bool)
+                    if rule:
+                        minimum, step = map(float, rule)
+                        values["buy_gram_rule"] = ({"minimum_grams": minimum, "step_grams": step}, now())
             finally:
-                wait_for(lambda: self.dialogs(self.product_page(bank)), bool)
-                self.close_buy_panel(bank)
-        except ValueError:
-            pass
-        try:
-            self.open_orders_panel(bank)
+                if wait_for(lambda: self.market_panel_visible(bank, "market_buy"), bool):
+                    self.close_buy_panel(bank)
+                    wait_for(lambda: not self.market_panel_visible(bank, "market_buy"), bool)
+
+        opening_orders = False
+
+        def read_orders():
+            nonlocal opening_orders
+            # An Invoke can succeed just before UI Automation reports a transient error.
+            page_is_open = bool(list(self.products((bank,), ORDERS_PATH)))
+            if page_is_open and not opening_orders:
+                if self.read_empty_orders(bank):
+                    values["orders"] = now()
+                return
+            if not page_is_open:
+                opening_orders = True
+                self.open_orders_panel(bank)
             try:
                 if wait_for(lambda: list(self.products((bank,), ORDERS_PATH)), bool):
                     self.open_waiting_orders(bank)
@@ -664,9 +754,32 @@ class DesktopReader:
                         values["orders"] = now()
             finally:
                 self.close_orders_panel(bank)
-        except ValueError:
-            pass
+
+        for component, read in (("余额", read_cash), ("条件单", read_orders)):
+            try:
+                retry_ui(read, component)
+            except (ValueError, *UI_READ_ERRORS):
+                # A failed supplemental view must not discard the other captured fields.
+                continue
         return values
+
+
+def retry_ui(read, component, *, ready=None):
+    """Retry transient UI Automation errors while the refresh request stays in flight."""
+    for attempt, delay in enumerate(UI_RETRY_DELAYS, start=1):
+        if delay:
+            time.sleep(delay)
+        final = attempt == len(UI_RETRY_DELAYS)
+        try:
+            result = read()
+        except UI_READ_ERRORS as exc:
+            log.warning("京东桌面%s第%d次读取失败 (%s, HRESULT=%s)", component, attempt,
+                        type(exc).__name__, getattr(exc, "hresult", None))
+            if final:
+                raise
+        else:
+            if ready is None or ready(result) or final:
+                return result
 
 
 def wait_for(read, ready, timeout=4):
@@ -747,20 +860,34 @@ def sync_desktop(store, reader, *, refresh_panels=False):
     banks = enabled_banks(store.conn)
     if not banks:
         return "completed"
-    observed_at = datetime.now(timezone.utc).isoformat()
-    snapshots = reader.read(banks, observed_at)
+    def read_core(selected_banks):
+        observed_at = datetime.now(timezone.utc).isoformat()
+        return reader.read(selected_banks, observed_at), observed_at
+
+    snapshots, first_observed_at = retry_ui(lambda: read_core(banks), "持仓与报价",
+                                           ready=lambda snapshot: bool(snapshot[0]))
+    captured = False
     for bank in enabled_banks(store.conn):
-        if bank not in snapshots:
+        data = snapshots.get(bank)
+        observed_at = first_observed_at
+        extra = reader.refresh_panels(bank) if refresh_panels else {}
+        if data is None and refresh_panels:
+            # A full refresh may have uncovered a product page hidden by the orders view.
+            after, observed_at = retry_ui(lambda: read_core((bank,)), "返回首页后的持仓与报价",
+                                          ready=lambda snapshot: bool(snapshot[0]))
+            data = after.get(bank)
+        if data is None:
             record_failure(store.conn, bank, "unavailable", observed_at)
             continue
-        data = snapshots[bank]
-        if refresh_panels:
-            extra = reader.refresh_panels(bank)
+        if extra:
             if "cash" in extra:
                 data["cash_cny"], data["component_times"]["cash_balance"] = extra["cash"]
                 data["cash_source"] = CASH_SOURCE
                 data["cash_scope"] = "bank_gold_electronic_account_not_linked_bank_card"
                 data["coverage"]["cash_balance"] = "available"
+            if "buy_gram_rule" in extra:
+                data["buy_gram_rule"], data["component_times"]["buy_gram_rule"] = extra["buy_gram_rule"]
+                data["coverage"]["buy_gram_rule"] = "available"
             if "orders" in extra:
                 data["pending_order_count"] = 0
                 data["pending_orders"] = {
@@ -769,25 +896,22 @@ def sync_desktop(store, reader, *, refresh_panels=False):
                 }
                 data["component_times"]["pending_orders"] = extra["orders"]
                 data["coverage"]["pending_orders"] = "available"
-        else:
-            # A passive poll cannot renew supplemental data's observation time.
-            row = store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank=?", (bank,)).fetchone()
-            previous = json.loads(row[0]) if row else {}
-            if previous.get("source") == SOURCE and all(
-                previous.get(key) == data.get(key) for key in ("total_grams", "average_cost_cny")
-            ):
-                preserve_components(data, previous)
+        row = store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank=?", (bank,)).fetchone()
+        previous = json.loads(row[0]) if row else {}
+        if previous.get("source") == SOURCE and previous.get("product_sku") == data.get("product_sku"):
+            same_holdings = all(previous.get(key) == data.get(key) for key in ("total_grams", "average_cost_cny"))
+            preserve_components(data, previous, keep_account_components=not refresh_panels and same_holdings)
         record_success(store.conn, bank, data, observed_at)
-    if not snapshots:
-        return "unavailable"
-    return "completed"
+        captured = True
+    return "completed" if captured else "unavailable"
 
 
-def preserve_components(data, previous):
-    components = {
-        "cash_balance": ("cash_cny", "cash_source", "cash_scope"),
-        "pending_orders": ("pending_orders", "pending_order_count"),
-    }
+def preserve_components(data, previous, *, keep_account_components):
+    """Keep previously observed fields with their original timestamps."""
+    components = {"buy_gram_rule": ("buy_gram_rule",)}
+    if keep_account_components:
+        components.update(cash_balance=("cash_cny", "cash_source", "cash_scope"),
+                          pending_orders=("pending_orders", "pending_order_count"))
     for operation, keys in components.items():
         if (data["coverage"].get(operation) == "available"
                 or previous.get("coverage", {}).get(operation) != "available"):

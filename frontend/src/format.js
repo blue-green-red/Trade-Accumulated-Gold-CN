@@ -202,6 +202,9 @@ export function executionStatus(data) {
     Number(q.price) > 0 &&
     ages.every((age) => Number.isFinite(age) && age >= -30 && age <= 120);
   const cached = valid && !!q.cache_reused;
+  const pause = data.execution?.status;
+  const paused =
+    pause?.state === "paused" && clock.value < Date.parse(pause.resume_at);
   return {
     ready: valid && !closed,
     cached: cached && !closed,
@@ -211,11 +214,13 @@ export function executionStatus(data) {
         ? cached
           ? "沿用缓存 · 仍在120秒有效期内"
           : "有效执行报价"
-        : ages.some((age) => Number.isFinite(age) && age > 120)
-          ? "报价超过120秒 · 暂停模拟成交"
-          : data.execution?.status?.reason === "fetch_failed"
-            ? "本轮取价失败 · 暂停模拟成交"
-            : "暂无有效报价 · 暂停模拟成交",
+        : paused
+          ? "京东公开参考价处于常见停更时段"
+          : ages.some((age) => Number.isFinite(age) && age > 120)
+            ? "报价超过120秒 · 暂停模拟成交"
+            : data.execution?.status?.reason === "fetch_failed"
+              ? "本轮取价失败 · 暂停模拟成交"
+              : "暂无有效报价 · 暂停模拟成交",
     note:
       cached && !closed
         ? "保留原报价时间，到期自动停用"

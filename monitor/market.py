@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 from . import config  # noqa: F401  (确保 skill scripts 已加入 sys.path)
 from .config import BANK_NAMES, Settings
 from .store import Store, iso, utc_now
-from .execution import execution_quote
+from .execution import execution_quote, public_reference_resume_at
 
 import gold_calc
 from fetch_bank_quotes import fetch_bank_quotes, fetch_jd_latest_price
@@ -43,6 +43,7 @@ class Market:
         self.last_fx_at: Optional[datetime] = None
         self.last_bank_at: Optional[datetime] = None
         self.last_jd_quote = store.get_state("jd_last_quote")
+        self.last_jd_status = None
 
     # ── 低频数据 ─────────────────────────────────────────────────────────
     def refresh_fx_if_due(self) -> None:
@@ -111,6 +112,7 @@ class Market:
             snap["jd_quote_status"] = {"state":"closed"}
         else:
             reason = None
+            quote = {}
             try:
                 jd = fetch_jd_latest_price()
                 quote = {key: jd.get(key) for key in ("source", "url", "price", "quote_at", "fetched_at", "product_sku")}
@@ -136,7 +138,21 @@ class Market:
                     snap["jd_price"] = cached["price"]
                     snap["jd_quote_status"] = {"state":"cached","reason":reason}
                 else:
-                    snap["jd_quote_status"] = {"state":"unavailable","reason":reason}
+                    resume_at = public_reference_resume_at(utc_now(), (self.last_jd_quote or {}).get("quote_at"))
+                    if resume_at:
+                        snap["jd_quote_status"] = {"state":"paused", "resume_at":resume_at, "reason":reason}
+                    else:
+                        snap["jd_quote_status"] = {"state":"unavailable", "reason":reason}
+        status = snap["jd_quote_status"]
+        current = (status["state"], status.get("reason"))
+        if current != self.last_jd_status:
+            if current[0] == "unavailable":
+                log.warning("京东公开参考价不可用：%s，本轮来源报价时间=%s", current[1], quote.get("quote_at"))
+            elif current[0] == "paused":
+                log.info("京东公开参考价处于常见停更时段：%s，参考恢复时间=%s", current[1], status["resume_at"])
+            elif current[0] == "fresh" and self.last_jd_status and self.last_jd_status[0] in ("paused", "unavailable"):
+                log.info("京东公开参考价已恢复，来源报价时间=%s", quote["quote_at"])
+            self.last_jd_status = current
         snap["jd_last_quote"] = self.last_jd_quote
 
         if tv["status"] == "ok":

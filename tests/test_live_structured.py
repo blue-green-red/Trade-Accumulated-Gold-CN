@@ -209,6 +209,35 @@ class StructuredAdviceTests(unittest.TestCase):
         pending=read(self.s.conn,'codex')['pending'];self.assertEqual(len(pending),1)
         self.assertIn('到期复评',pending[0]['reason']);self.assertFalse(self.price_events())
 
+    def test_open_ended_advice_stays_live_until_replaced_and_keeps_price_review(self):
+        value = self.value(review_conditions=[self.condition()], valid_for_minutes=None)
+        self.saved(value)
+        now = NOW + timedelta(hours=5)
+        self.price(849, 5 * 3600)
+        self.data['component_times']['pending_orders'] = now.isoformat()
+        record_success(self.s.conn, 'zheshang', self.data, now.isoformat())
+        current = self.latest(now)
+        self.assertIsNone(current['expires_at'])
+        self.assertEqual(current['status'], 'current')
+        request_reviews(self.s, now)
+        self.assertEqual(len(self.price_events()), 1)
+        self.assertFalse(any('到期复评' in e['reason'] for e in read(self.s.conn, 'codex')['pending']))
+        self.saved(self.value(valid_for_minutes=None), now)
+        account = accounts(self.s.conn, now)[0]
+        self.assertEqual(account['advice_history'][0]['status'], 'superseded')
+        self.assertEqual(account['advice'][0]['status'], 'current')
+
+    def test_open_ended_advice_delivers_without_a_timed_expiry(self):
+        from monitor.notification_outbox import dispatch
+        set_subscription(self.s.conn, 'codex:live_zheshang', True)
+        view = self.saved(self.value(valid_for_minutes=None))
+        events = notification_events(self.s.conn, 'codex', view, now=NOW)
+        self.assertIn('建议随行情和账户变化复评', events[0]['body'])
+        notifier = Mock()
+        notifier.send.return_value = True
+        dispatch(self.s, notifier, events, now=NOW, mode='live_only')
+        notifier.send.assert_called_once()
+
     def test_old_schema_upgrade_is_queued_once_without_parsing_legacy_risk_text(self):
         self.saved();row=self.s.conn.execute('SELECT id,advice_json FROM jd_live_advice').fetchone();value=json.loads(row[1])
         for k in ('schema_version','order_management','review_conditions'):value.pop(k,None)

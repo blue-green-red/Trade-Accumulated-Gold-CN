@@ -3,11 +3,14 @@ from dataclasses import replace
 from pathlib import Path
 import json
 import unittest
+from pydantic import ValidationError
 from monitor.config import Settings
-from monitor.ai import AIAnalyst,STRUCTURE_SYSTEM,live_advice_prompt
+from monitor.ai import AIAnalyst
+from monitor.ai_inputs import without_live_horizon_anchors
 from monitor.autonomous import enabled,keys
 from monitor.controls import daily_keys,short_labels,set_enabled
 from monitor.history_access import enabled as history_enabled
+from monitor.jd_live_advice import DailyLiveAdvice, LiveAdvice
 from monitor.jd_live_readonly import model_input
 from monitor.notification_control import topics_for_mode
 from monitor.page_data import validate_page
@@ -21,7 +24,7 @@ class LiveOnlyTests(unittest.TestCase):
     def test_request_has_no_simulation_instructions_schema_or_history_tool(self):
         a=AIAnalyst.__new__(AIAnalyst);a.settings=self.settings
         context={'live_readonly_accounts':{'accounts':{'zheshang':{'status':'fresh'}}}}
-        request=a.research_system()+STRUCTURE_SYSTEM+a.trading_system(context)+a.result_instructions()+live_advice_prompt(context)
+        request=a.analysis_system(context)
         schema=a.result_type(context).model_json_schema()
         for forbidden in ('模拟','六户','六账户','trading_accounts','account_decisions','query_account_history'):
             self.assertNotIn(forbidden,request+json.dumps(schema,ensure_ascii=False))
@@ -30,6 +33,89 @@ class LiveOnlyTests(unittest.TestCase):
         self.assertFalse(history_enabled(a,{'trading_accounts':{'accounts':{}}}))
         self.assertEqual(a.trading_system({'trading_accounts':{'accounts':{'high_empty':{}}}}),'')
         self.assertNotIn('account_decisions',a.result_type({'trading_accounts':{'accounts':{'high_empty':{}}}}).model_fields)
+        headings=[line for line in request.splitlines() if line.startswith('# ')]
+        self.assertEqual(headings,['# 任务与优先级','# 信息输入','# 交易策略','# 输出要求'])
+        self.assertEqual(request.count('公众输出public_content'),1)
+        before_output, output=request.split('# 输出要求')
+        info=before_output.split('# 信息输入')[1].split('# 交易策略')[0]
+        self.assertIn('本轮时钟取输入的now_bj，缺失时取snapshot_at',info)
+        self.assertIn('历史回放也按快照当时判断',info)
+        for strategy in ('防踏空','防卖飞','止亏','止盈'):
+            self.assertIn(strategy,before_output)
+        strategy_section=before_output.split('# 交易策略')[1]
+        self.assertIn('自行推导目标价',strategy_section)
+        self.assertIn('可估出采样范围之外的目标',strategy_section)
+        self.assertIn('推导基准区间、交易日数与失效条件，观望也写在price_basis',strategy_section)
+        self.assertIn('用独立推导的本行基准卖价计算入场收益，弱反弹只作压力测算',strategy_section)
+        stages=('核对数据和现仓风险','自行推导目标价','核算费后空间','决定首笔规模','给出动作或复评')
+        offsets=[strategy_section.index(stage) for stage in stages]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn('失守时暂停加仓，优先处理现仓和旧挂单',strategy_section)
+        self.assertIn('首笔可以是大仓',strategy_section)
+        self.assertIn('日线修复即可成为波段机会',strategy_section)
+        self.assertIn('基准费后为正、退出明确且整仓损失可控，默认建议现价买入',strategy_section)
+        self.assertIn('弱反弹不回本可降低仓位，单独不能否决入场',strategy_section)
+        self.assertIn('可在趋势完全确认前建仓',strategy_section)
+        self.assertIn('会改变动作的具体反证或执行缺口',strategy_section)
+        self.assertIn('按日线制定波段策略',request)
+        self.assertIn('机会少时可长期等待',request)
+        self.assertIn('先查已完成的黄金9999日K推演波段',info)
+        self.assertIn('核算当前成交用本行实时双边价和费率',info)
+        self.assertIn('黄金9999目标价可直接视为浙商情景卖价，按同一元/克数值，无需换算',strategy_section)
+        self.assertIn('达到保护边界或关键假设失效时可当天退出',output)
+        horizon = schema['$defs']['DailyLiveAdvice']['properties']['trade_horizon']
+        self.assertEqual(next(v['pattern'] for v in horizon['anyOf'] if 'pattern' in v), r'^[1-9][0-9]{0,8}d$')
+        self.assertIn('reassessment', schema['$defs']['DailyLiveAdvice']['required'])
+        self.assertIn('base_target_cny', schema['$defs']['DailyImmediateBuyCase']['required'])
+        self.assertNotIn('分别判断2小时、4小时和1个交易日',strategy_section)
+        self.assertNotIn('首笔小仓',strategy_section)
+        self.assertEqual(strategy_section.count('每克卖出净回款N(P)'),1)
+        self.assertIn('即时buy填写immediate_buy_case',output)
+        self.assertIn('trade_horizon用交易日数',output)
+        self.assertIn('再用浙商当天分时核对执行',info)
+        self.assertNotIn('先调用query_market_history并取得本行历史报价',output)
+        self.assertIn('valid_for_minutes通常填null',output)
+        self.assertIn('上涨或回调复评条件',output)
+        self.assertIn('禁止引用私人账户',output)
+        self.assertNotIn('防踏空',a.analysis_system({}))
+
+    def test_live_output_accepts_self_selected_trading_days_and_legacy_hours_remain_readable(self):
+        value = {'action': 'wait', 'reason': '等待日线机会。', 'risk_note': '保护价触发即复评。',
+                 'reassessment': {'change_summary': '日线延续条件未变。', 'thesis_status': 'valid',
+                                  'thesis': '基准情景是复测前低。', 'price_basis': '等待下一根日K确认。'}}
+        for horizon in ('3d', '21d', None):
+            self.assertEqual(DailyLiveAdvice.model_validate({**value, 'trade_horizon': horizon}).trade_horizon, horizon)
+        with self.assertRaises(ValidationError):
+            DailyLiveAdvice.model_validate({**value, 'trade_horizon': '2h'})
+        with self.assertRaises(ValidationError):
+            DailyLiveAdvice.model_validate({**value, 'reassessment': None})
+        self.assertEqual(LiveAdvice.model_validate({**value, 'trade_horizon': '2h'}).trade_horizon, '2h')
+
+    def test_live_model_input_keeps_current_quotes_and_omits_legacy_market_series(self):
+        old_market_series = ('jd_daily_samples', 'daily_trend_reference', 'daily_indicators', 'signals_tradingview')
+        quote = {'buy_price_cny': 780, 'sell_price_cny': 779}
+        source = {**dict.fromkeys(old_market_series, {'legacy': True}),
+                  'live_readonly_accounts': {'accounts': {'zheshang': {'quote': quote, 'recent_bank_quotes': [780]}}},
+                  'xauusd': 4100}
+        model = without_live_horizon_anchors(source)
+        self.assertTrue(set(old_market_series).isdisjoint(model))
+        self.assertNotIn('recent_bank_quotes', model['live_readonly_accounts']['accounts']['zheshang'])
+        self.assertEqual(model['live_readonly_accounts']['accounts']['zheshang']['quote'], quote)
+        self.assertEqual(model['xauusd'], 4100)
+        self.assertTrue(set(old_market_series).issubset(source))
+
+    def test_research_selects_its_own_public_search_topics(self):
+        a=AIAnalyst.__new__(AIAnalyst)
+        a.settings=replace(self.settings,ai_max_searches=2)
+        context={'live_readonly_accounts':{'accounts':{}}}
+        info=a.analysis_system(context).split('# 信息输入')[1].split('# 交易策略')[0]
+        self.assertIn('最多搜索 2 次',info)
+        self.assertIn('联网搜索任何你想了解的公开信息，也可以核实或扩展输入中已有的事实',info)
+        self.assertIn('搜索使用公开线索，本行交易报价、余额、持仓和挂单以有效账户输入为准',info)
+        a.settings=replace(self.settings,ai_max_searches=0)
+        offline=a.analysis_system(context)
+        self.assertIn('禁止联网搜索',offline)
+        self.assertNotIn('联网搜索任何你想了解的公开信息',offline)
 
     def test_execution_keys_subscriptions_and_routes_are_retired(self):
         self.assertFalse(enabled(self.settings));self.assertEqual(keys(self.settings),{})

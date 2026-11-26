@@ -222,6 +222,21 @@ const cashSource = (a) =>
                   : num(a.average_cost_cny) + " 元/克"
               }}
             </div>
+            <details v-if="a.tracked_tranches?.length" class="live-quote">
+              <summary>新增持仓批次</summary>
+              <p v-for="batch in a.tracked_tranches" :key="batch.observed_at" class="sub">
+                {{ fmtTs(batch.observed_at) }} 观察到增加 {{ quantity(batch.added_grams) }}，剩余
+                {{ batch.remaining_min_grams === batch.remaining_max_grams
+                  ? quantity(batch.remaining_min_grams)
+                  : `${num(batch.remaining_min_grams, 4)}–${num(batch.remaining_max_grams, 4)} 克` }}。
+                <span v-if="batch.net_drawdown_cny_per_gram != null">
+                  较已观察峰值回撤 {{ num(batch.net_drawdown_cny_per_gram) }} 元/克。
+                </span>
+                <span v-if="batch.risk_exit_cny != null">
+                  退出参考 {{ num(batch.risk_exit_cny) }} 元/克{{ batch.exit_boundary_reached ? "，已触及" : "" }}。
+                </span>
+              </p>
+            </details>
             <div class="live-balances">
               <div class="live-metric">
                 <div class="live-metric-label">
@@ -263,16 +278,7 @@ const cashSource = (a) =>
                 </div>
               </div>
             </div>
-            <div v-if="a.source === 'desktop'" class="live-quote">
-              <div class="live-section-heading">桌面显示价 · 元/克</div>
-              <div class="live-quote-price">
-                <strong>{{ num(a.display_price?.price_cny) }}</strong>
-              </div>
-              <div class="live-quote-time">
-                {{ a.display_price ? "读取时刻 " + fmtTs(a.display_price.observed_at) + " · 报价时刻未知" : "未读到桌面显示价" }}
-              </div>
-            </div>
-            <div v-else class="live-quote">
+            <div class="live-quote">
               <div class="live-section-heading">
                 <span>银行金价 · 元/克</span
                 ><span
@@ -281,7 +287,7 @@ const cashSource = (a) =>
                   >{{
                     quoteCurrent(a)
                       ? "3分钟内报价"
-                      : a.quote
+                      : a.quote || a.display_price
                         ? "历史报价"
                         : "报价未知"
                   }}</span
@@ -289,14 +295,16 @@ const cashSource = (a) =>
               </div>
               <div class="live-quote-price">
                 <strong>{{
-                  num(a.quote?.sell_price_cny ?? a.quote?.buy_price_cny)
+                  num(a.quote?.sell_price_cny ?? a.quote?.buy_price_cny ?? a.display_price?.price_cny)
                 }}</strong>
                 <span class="sub">买卖同价</span>
               </div>
               <div class="live-quote-time">
                 {{
-                  a.quote
-                    ? "报价时刻 " + fmtTs(a.quote.quoted_at) + " · 北京时间"
+                  a.source === "desktop" && (a.quote || a.display_price)
+                    ? "桌面采集 " + fmtTs(a.quote?.quoted_at ?? a.display_price?.observed_at) + " · 北京时间"
+                    : a.quote
+                      ? "报价时刻 " + fmtTs(a.quote.quoted_at) + " · 北京时间"
                     : "未取得该银行报价，不使用其他银行价格替代"
                 }}
               </div>

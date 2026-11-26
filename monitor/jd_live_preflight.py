@@ -11,7 +11,7 @@ RETRY_SECONDS = 300
 TERMINAL = {'completed', 'login_required', 'unavailable', 'waiting_for_resources'}
 
 
-def missing_inputs(conn, now=None):
+def missing_inputs(conn, now=None, *, include_buy_rule=False):
     now = now or datetime.now(timezone.utc)
     rows = accounts(conn, now, include_advice=False)
     if not any(a.get('fetched_at') for a in rows):
@@ -31,9 +31,16 @@ def missing_inputs(conn, now=None):
             needs.append('orders')
         if (a.get('quote') or {}).get('status') != 'fresh':
             needs.append('quote')
+        if include_buy_rule and a.get('source')=='desktop' and a['connected'] and not a.get('buy_gram_rule'):
+            needs.append('buy_gram_rule')
         if needs:
             missing[a['bank']] = needs
     return missing
+
+
+def required_inputs(missing):
+    return {bank: [field for field in fields if field != 'buy_gram_rule']
+            for bank, fields in (missing or {}).items() if any(field != 'buy_gram_rule' for field in fields)}
 
 
 def prepare(store, wait_seconds=WAIT_SECONDS):
@@ -43,11 +50,13 @@ def prepare(store, wait_seconds=WAIT_SECONDS):
     No invocation count, manual request, or trigger event is consumed by this wait.
     """
     started = time.monotonic()
-    missing = missing_inputs(store.conn)
+    missing = missing_inputs(store.conn, include_buy_rule=True)
     def finish(status, can_analyze=True, requested_at=None):
-        result = {'status': status, 'can_analyze': can_analyze, 'missing': missing or {},
+        result = {'status': status, 'can_analyze': can_analyze, 'missing': required_inputs(missing),
                   'checked_at': datetime.now(timezone.utc).isoformat(),
                   'waited_seconds': round(time.monotonic() - started, 2), 'requested_at': requested_at}
+        if optional := [bank for bank, fields in (missing or {}).items() if 'buy_gram_rule' in fields]:
+            result['buy_rule_unavailable'] = optional
         store.set_state('jd_live_preflight', result)
         return result
     if missing is None:
@@ -57,8 +66,12 @@ def prepare(store, wait_seconds=WAIT_SECONDS):
         return finish('ready')
     old = store.get_state('jd_live_preflight', {})
     now = datetime.now(timezone.utc)
+    if (missing and not required_inputs(missing) and old.get('status')=='ready'
+            and old.get('buy_rule_unavailable')==list(missing)
+            and 0 <= age(old.get('checked_at'), now) < RETRY_SECONDS and sync.get('status')!='running'):
+        return {**old, 'status':'ready', 'can_analyze':True, 'missing':{}, 'waited_seconds':0}
     if (old.get('status') == 'degraded' and age(old.get('checked_at'), now) < RETRY_SECONDS and
-            old.get('missing') == missing and sync.get('status') != 'running'):
+            old.get('missing') == required_inputs(missing) and sync.get('status') != 'running'):
         # Keep the original cooldown anchor; otherwise every AI round would postpone recovery forever.
         return {**old, 'waited_seconds': 0}
     request = request_refresh(store.conn, components=('core', 'quote', 'orders'), source='analysis')
@@ -70,12 +83,13 @@ def prepare(store, wait_seconds=WAIT_SECONDS):
         sync = store.get_state('jd_live_sync_status', {})
         # A newer manual refresh may supersede ours; it covers the same critical components.
         if current.get('requested_at', '') >= requested and current.get('status') in TERMINAL:
-            missing = missing_inputs(store.conn)
+            missing = missing_inputs(store.conn, include_buy_rule=True)
             if current.get('status')=='waiting_for_resources':
                 return finish('deferred',can_analyze=False,requested_at=requested)
-            return finish('ready' if not missing else 'degraded', requested_at=requested)
+            return finish('degraded' if required_inputs(missing) else 'ready', requested_at=requested)
         if time.monotonic() - started >= wait_seconds:
-            missing=missing_inputs(store.conn)
+            missing=missing_inputs(store.conn, include_buy_rule=True)
             collecting=sync.get('status')=='running' and age(sync.get('at'),datetime.now(timezone.utc))<300
-            return finish('deferred' if collecting else 'degraded', can_analyze=not collecting, requested_at=requested)
+            status='deferred' if collecting else 'degraded' if required_inputs(missing) else 'ready'
+            return finish(status, can_analyze=not collecting, requested_at=requested)
         time.sleep(min(1, max(.01, wait_seconds - (time.monotonic() - started))))

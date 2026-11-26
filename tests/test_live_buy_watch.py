@@ -103,6 +103,13 @@ class BuyWatchTests(unittest.TestCase):
         next_day = matured['cases'][0]['outcomes_per_gram']['1d']
         self.assertEqual(next_day['net_cny'], round(810 * .996 - 800.5, 2))
         self.assertIsNone(next_day['sampled_best_net_cny'])
+        paired = matured['paired_at_common_exit']['1d']
+        self.assertEqual(paired['valued'], 1)
+        self.assertEqual(paired['positive_vs_wait'], {'continuation': 1, 'retest': 1})
+        case, = paired['cases']
+        self.assertEqual(case['net_cny_per_gram'], {
+            'continuation': round(810 * .996 - 800.5, 8),
+            'retest': round(810 * .996 - 800.05, 8), 'wait': 0.0})
 
     def test_market_breakout_needs_a_continuous_hour_and_restarts_after_a_gap(self):
         prices = self.market_breakout_points()
@@ -505,6 +512,8 @@ class BuyWatchTests(unittest.TestCase):
                 record(store.conn, bank, (at, at + timedelta(seconds=1), buy, sell))
             late = START + timedelta(hours=2)
             record(store.conn, 'zheshang', (late, now + timedelta(seconds=1), 950, 949))
+            delayed = anchor - timedelta(minutes=30)
+            record(store.conn, 'zheshang', (delayed, delayed + timedelta(minutes=4), 965, 964))
             account = {'bank': 'zheshang', 'connected': True, 'sell_fee_rate': .004,
                        'quote': {'status': 'fresh', 'quoted_at': anchor.isoformat(),
                                  'buy_price_cny': 805, 'sell_price_cny': 804}}
@@ -515,6 +524,10 @@ class BuyWatchTests(unittest.TestCase):
             self.assertEqual((previous['buy_low_cny'], previous['sell_high_cny'], previous['n']), (790, 792, 3))
             self.assertEqual(datetime.fromisoformat(previous['from']), friday)
             self.assertEqual(context['break_even_buy_at_sampled_sell_high_cny'], 806 * .996)
+            two, four = (context['swing_windows'][key] for key in ('2h', '4h'))
+            self.assertEqual((two['n'], four['n']), (5, 6))
+            self.assertEqual((two['max_gap_seconds'], four['max_gap_seconds']), (3600, 7200))
+            self.assertEqual((two['buy_high_cny'], four['buy_low_cny'], two['net_cny_per_gram']), (825, 800, 15.70))
             self.assertEqual(context['sampled_sell_scenarios'], {
                 'hour_high': {'sell_price_cny': 806, 'net_cny_per_gram': -2.22},
                 'hour_low': {'sell_price_cny': 804, 'net_cny_per_gram': -4.22},
@@ -704,8 +717,7 @@ class BuyAuditTests(unittest.TestCase):
         for prices, phase, gap in (([803, 804, 803, 802], 'awaiting_trigger', 2),
                                    ([799, 800, 801, 802], 'touched', 0),
                                    ([799, 801, 802, 803.5], 'holding', 0),
-                                   ([797, 801, 803, 804], 'pullback_lost', 0),
-                                   ([799, 806, 803, 804], 'above_cap', 0)):
+                                   ([797, 801, 803, 804], 'pullback_lost', 0)):
             with self.subTest(phase=phase):
                 points = [point(i, p) for i, p in zip((1, 3, 5, 7), prices)]
                 row, = independent_branch_replay(value, START, end, points, end + timedelta(minutes=1))
@@ -718,22 +730,25 @@ class BuyAuditTests(unittest.TestCase):
                     self.assertEqual(recovery['lowest_buy_cny'], 797)
                     self.assertEqual((recovery['status'], recovery['held_seconds']), ('recovery_held', 120))
 
-    def test_replay_requires_a_new_dip_and_hold_after_an_above_cap_quote(self):
+    def test_replay_can_confirm_recovery_above_cap_but_only_values_a_buy_inside_the_original_cap(self):
         end = START + timedelta(minutes=15)
         value = {'input_quote_status': 'fresh', 'input_data_status': {'account': 'fresh'},
                  'input_participation_cash_cny': 10_000, 'input_sell_fee_rate': .005,
                  'review_conditions': [zoned_route()]}
-        overheated = [(0, 799), (1, 803), (2, 805), (3, 803.5), (4, 804)]
-        returned = [(5, 799.8), (6, 803.2), (8, 804)]
-        now = START + timedelta(minutes=9)
-        for prices, phase in ((overheated, 'above_cap'), (overheated + returned, 'confirmed'),
-                              (overheated + [(4.5, 797)] + returned, 'pullback_lost')):
-            with self.subTest(phase=phase):
+        above = [(0, 799), (1, 803), (2, 805), (3, 805.5)]
+        now = START + timedelta(minutes=10)
+        for prices, phase, outcome, entry in (
+                (above, 'confirmed', 'reprice_required', None),
+                (above + [(4, 804)], 'confirmed', 'confirmed', point(4, 804)[0]),
+                (above + [(4, 797), (5, 803), (7, 804)], 'pullback_lost', 'reprice_required', None),
+                (above[:2] + [(5, 805), (7, 805.5)], 'awaiting_trigger', 'pending', None)):
+            with self.subTest(outcome=outcome, phase=phase):
                 samples = [point(m, p) for m, p in prices]
                 row, = independent_branch_replay(value, START, end, samples, now)
                 self.assertEqual(row['observation_progress']['last_stage'], phase)
-                if phase == 'confirmed':
-                    self.assertEqual(datetime.fromisoformat(row['confirmation']['quoted_at']), point(8, 804)[0])
+                self.assertEqual(row['confirmation']['status'], outcome)
+                if entry:
+                    self.assertEqual(datetime.fromisoformat(row['confirmation']['quoted_at']), entry)
 
     def test_plain_buy_status_reports_distance_without_using_quotes_after_replacement(self):
         with temporary_store('plain-observations.db') as store:
@@ -1197,16 +1212,19 @@ class BuyAuditTests(unittest.TestCase):
             self.assertEqual(older['paths'][0]['seconds_to_start'], 10.0)
             self.assertEqual(older['paths'][0]['quote_change_to_publication_cny'], 1)
             self.assertEqual(older['paths'][0]['seconds_to_completion'], 100.0)
-            self.assertEqual([q['status'] for q in older['paths'][0]['quote_followups']], ['pending', 'pending'])
+            self.assertEqual([(q['minutes'], q['status']) for q in older['paths'][0]['quote_followups']],
+                             [(15, 'pending'), (60, 'pending'), (120, 'pending'), (240, 'pending')])
 
             final = observed_reviews(store.conn, 'zheshang', 'codex', 4, START + timedelta(minutes=65))
-            at_15, at_60 = final['cases'][1]['paths'][0]['quote_followups']
+            at_15, at_60, at_120, at_240 = final['cases'][1]['paths'][0]['quote_followups']
             self.assertEqual((at_15['status'], at_15['change_cny_per_gram']), ('observed', -.5))
             self.assertEqual(datetime.fromisoformat(at_15['quoted_at']), START + timedelta(minutes=16))
             self.assertEqual(at_15['hypothetical_10g_net_cny'], {
                 'at_confirmation': round(10 * (805.25 * .995 - 806), 2),
                 'after_analysis': round(10 * (805.25 * .995 - 807), 2), 'wait': 0.0})
             self.assertEqual(at_60, {'minutes': 60, 'status': 'quote_missing'})
+            self.assertEqual(at_120, {'minutes': 120, 'status': 'pending'})
+            self.assertEqual(at_240, {'minutes': 240, 'status': 'pending'})
             summary = final['timing_comparison']['breakout_continuation']
             self.assertEqual(summary['15m'], {
                 'reviewed_episodes': 1, 'paired_samples': 1, 'confirmation_better': 1,

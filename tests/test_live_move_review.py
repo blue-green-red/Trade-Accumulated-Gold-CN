@@ -259,22 +259,20 @@ class BankMoveReviewTests(unittest.TestCase):
         self.assertFalse(any(e['id'].startswith('live-plan-review:') for e in read(self.s.conn,'codex')['pending']))
 
     def test_prompt_uses_bank_quotes_to_evaluate_both_routes_without_forcing_trade(self):
-        from monitor.trade_costs import LIVE_PROMPT as COMPARISON_PROMPT
-        self.assertEqual(PROMPT.count('previous_advice.strategy_review'),1)
-        self.assertIn('minimum_buy_grams只约束建议下限',PROMPT)
-        self.assertIn('起购量、旧数量和倍数不作目标',COMPARISON_PROMPT)
-        self.assertIn('定成交后目标仓位，换算本批克数',COMPARISON_PROMPT)
-        self.assertIn('观察可到价再定量',COMPARISON_PROMPT)
-        self.assertIn('追加用新报价、仓位和独立依据',PROMPT)
-        self.assertIn('比较一次参与、分批、等待在先涨、再跌和失效时的扣费净值',COMPARISON_PROMPT)
-        self.assertIn('分别比较区间震荡、突破延伸和失守的费后得失',COMPARISON_PROMPT)
-        self.assertIn('近期高点是观察关口',COMPARISON_PROMPT)
-        self.assertIn('证据不足可只给复评条件，不编价',COMPARISON_PROMPT)
-        self.assertIn('不要求确认底部、趋势反转或多项利好同时出现',PROMPT)
-        self.assertIn('用recent_bank_quotes的本行高低与波动定回调区及突破价',PROMPT)
-        self.assertIn('分别评估浅回调、突破后回踩',PROMPT)
-        self.assertIn('未采用的路径写原因',PROMPT)
-        self.assertIn('不强制交易',PROMPT)
+        from monitor.jd_live_advice import BuyReview, LiveAdvice
+        self.assertIn('用最新本行买卖价复评', PROMPT)
+        self.assertLess(PROMPT.index('核算费后空间'), PROMPT.index('决定首笔规模'))
+        self.assertIn('防踏空看浅回调、突破和回踩', PROMPT)
+        self.assertIn('用query_market_history自选起止时间', PROMPT)
+        self.assertIn('用日K波动和驱动推导基准区间、交易日数与失效条件', PROMPT)
+        self.assertIn('比较继续持有、部分兑现和退出', PROMPT)
+        self.assertIn('失守时暂停加仓', PROMPT)
+        self.assertIn('现金扣待买单占用，整仓风险计现仓、待单及新增仓的退出损失', PROMPT)
+        self.assertIn('到价再定量', BuyReview.model_fields['grams'].description)
+        self.assertIn('不强制买入', LiveAdvice.model_fields['limit_buy_reviews'].description)
+        self.assertIn('按把握和损失预算定克重', PROMPT)
+        self.assertIn('首笔可以是大仓', PROMPT)
+        self.assertIn('观望须指出会改变动作的具体反证或执行缺口，并说明可能错过的空间', PROMPT)
 
     def test_international_and_two_bank_triggers_are_covered_by_one_model_call(self):
         from monitor.ai import AIAnalyst,MarketView

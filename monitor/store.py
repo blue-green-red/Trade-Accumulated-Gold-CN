@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS ticks (
     xauusd REAL, day_high REAL, day_low REAL,
     jd_price REAL, zheshang_est REAL, minsheng_est REAL,
     r30 REAL, r60 REAL, r240 REAL, r1d REAL, r1w REAL,
-    market_open INTEGER
+    market_open INTEGER,
+    market_seen_at TEXT, xau_source TEXT, cnh_rate REAL, cnh_seen_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ticks_ts ON ticks(ts);
 CREATE TABLE IF NOT EXISTS bank_quotes (
@@ -69,6 +70,22 @@ def iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+MARKET_TIME_COLUMNS = {"market_seen_at": "TEXT", "xau_source": "TEXT",
+                       "cnh_rate": "REAL", "cnh_seen_at": "TEXT"}
+
+
+def ensure_market_times(conn):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ticks)")}
+    if MARKET_TIME_COLUMNS.keys() <= columns:
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(ticks)")}
+        for name, sql_type in MARKET_TIME_COLUMNS.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE ticks ADD COLUMN {name} {sql_type}")
+
+
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,6 +95,7 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=15000")
         self.conn.executescript(SCHEMA)
+        ensure_market_times(self.conn)
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(paper_trades)")}
         if "strategy" not in cols:   # 旧库迁移：已有短线记录归入 short
             self.conn.execute("ALTER TABLE paper_trades ADD COLUMN strategy TEXT NOT NULL DEFAULT 'short'")
@@ -106,12 +124,20 @@ class Store:
     def add_tick(self, snap: Dict[str, Any]) -> None:
         r = snap.get("ratings", {})
         est = snap.get("bank_est", {})
+        fx = self.conn.execute(
+            """SELECT json_extract(value,'$.quotes."离岸人民币 USD/CNH".value'),
+                      json_extract(value,'$.quotes_fetched_at') FROM state WHERE key='web_macro'"""
+        ).fetchone()
+        cnh, cnh_seen = fx if fx else (None, None)
+        spot_seen = utc_now().isoformat() if snap.get("price_source") and snap.get("international_market_open") else None
         self.conn.execute(
-            "INSERT INTO ticks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            """INSERT INTO ticks(ts,xauusd,day_high,day_low,jd_price,zheshang_est,minsheng_est,r30,r60,r240,
+                                 r1d,r1w,market_open,market_seen_at,xau_source,cnh_rate,cnh_seen_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (iso(snap["ts"]), snap.get("xauusd"), snap.get("day_high"), snap.get("day_low"),
              snap.get("jd_price"), est.get("zheshang"), est.get("minsheng"),
              r.get("30m"), r.get("1h"), r.get("4h"), r.get("1d"), r.get("1w"),
-             int(bool(snap.get("market_open")))),
+             int(bool(snap.get("market_open"))), spot_seen, snap.get("price_source"), cnh, cnh_seen),
         )
         self.conn.commit()
 

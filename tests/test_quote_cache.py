@@ -65,6 +65,28 @@ class QuoteCacheTests(unittest.TestCase):
         fetch.assert_not_called();self.assertIsNone(result['execution_quote'])
         self.assertEqual(result['jd_quote_status']['state'],'closed')
 
+    def test_night_pause_keeps_old_quote_non_executable_and_accepts_fresh_quote(self):
+        last = '2026-11-25T01:59:58+08:00'
+        self.m.last_jd_quote = self.quote(quote_at=last, fetched_at=last)
+        morning = datetime.fromisoformat('2026-11-25T09:05:53+08:00')
+        open_at = datetime.fromisoformat('2026-11-25T09:10:00+08:00')
+        paused = self.snapshot(result=self.m.last_jd_quote, now=morning)
+        self.assertEqual(paused['jd_quote_status']['state'], 'paused')
+        self.assertEqual(paused['jd_quote_status']['resume_at'], open_at.isoformat())
+        self.assertEqual(paused['jd_last_quote']['quote_at'], last)
+        self.assertIsNone(paused['execution_quote'])
+        self.assertIsNone(paused['jd_price'])
+
+        still_down = self.snapshot(now=open_at)
+        self.assertEqual(still_down['jd_quote_status'], {'state': 'unavailable', 'reason': 'fetch_failed'})
+        fresh = self.quote(quote_at=morning.isoformat(), fetched_at=morning.isoformat())
+        self.assertEqual(self.snapshot(result=fresh, now=morning)['jd_quote_status']['state'], 'fresh')
+
+    def test_no_same_night_quote_does_not_hide_an_outage(self):
+        self.m.last_jd_quote = self.quote(quote_at='2026-11-24T01:59:58+08:00')
+        morning = datetime.fromisoformat('2026-11-25T09:05:53+08:00')
+        self.assertEqual(self.snapshot(now=morning)['jd_quote_status']['state'], 'unavailable')
+
 class QuoteCacheBrowserTests(unittest.TestCase):
     def test_cache_label_expires_without_another_fetch_on_overview_and_market(self):
         import json

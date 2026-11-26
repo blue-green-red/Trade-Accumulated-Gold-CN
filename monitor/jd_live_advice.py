@@ -7,13 +7,16 @@ from .jd_live_proposals import SuggestedOrder,validate_proposals,proposal_signat
 from .jd_live_semantics import (immediate_signature, live_notification_parts, management_signature,
                                 minimum_buy_checks, notification_parts, retest_buy_waiting)
 from .jd_live_entry import LimitBuyReview
+from .jd_live_entry_band import EntryBand, validate_entry_band
+from .jd_live_exit_comparison import ExitCases, exit_comparison
+from .jd_live_horizon import DAILY_TRADE_HORIZON_PATTERN, TRADE_HORIZON_PATTERN
 from .jd_live_path import PositionPath
 
 class AdviceReassessment(BaseModel):
     change_summary:str=Field(min_length=1,max_length=120,description='相对上一轮的新增事实；无实质变化直说，不重复余额')
     thesis_status:Literal['new','valid','weakened','invalidated']
-    thesis:str=Field(min_length=1,max_length=180,description='当前交易假设、支持证据与推翻条件')
-    price_basis:str=Field(min_length=1,max_length=1200,description='约150字，写目标、退出和期限，区分回补与突破延伸。单次触价只作关口，无证据时给复评条件。')
+    thesis:str=Field(min_length=1,max_length=180,description='说明最可能的走势、使判断改变的证据及备选情景。观望时也写。')
+    price_basis:str=Field(min_length=1,max_length=1200,description='写预判覆盖的交易日、目标区间的推导和可证伪条件。标明报价品种，有费后测算时单列保守回补价和退出价。')
 
 class ReplacementOrder(BaseModel):
     grams:Optional[float]=Field(default=None,gt=0,allow_inf_nan=False)
@@ -37,7 +40,7 @@ class BuyReview(BaseModel):
     grams:Optional[float]=Field(default=None,gt=0,allow_inf_nan=False,description='具体待复评候选量；纯观察填null，到价再定量')
     recovery_price_cny:float=Field(gt=0,allow_inf_nan=False,description='本银行买价回收后须守住的价位')
     hold_minutes:int=Field(ge=1,le=60,description='用至少两笔有时间的有效本行买价核对，本轮有效期内可观察的分钟数')
-    max_buy_price_cny:float=Field(gt=0,allow_inf_nan=False,description='复评时可接受的最高本行买价，按较弱反弹的扣费空间和失守风险选择，不固定折扣')
+    max_buy_price_cny:float=Field(gt=0,allow_inf_nan=False,description='复评时可接受的最高本行买价，按费后空间和失守风险选择')
     zone:Optional[BuyReviewZone]=None
 
 class PriceReviewCondition(BaseModel):
@@ -57,18 +60,27 @@ class DownsideScenario(BaseModel):
     sell_case:str=Field(min_length=1,max_length=120,description='继续减仓/退出的必要性或不合适原因，考虑当前已低/高仓位')
     preferred_action:Literal['buy','hold','sell','reassess']
 
+class ImmediateBuyCase(BaseModel):
+    base_target_cny: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    weak_target_cny:float=Field(gt=0,allow_inf_nan=False,description='弱反弹情景的本行卖价，可低于回本价')
+    risk_exit_cny:float=Field(gt=0,allow_inf_nan=False,description='这批新增仓退出测算使用的本行卖价')
+
 class LiveAdvice(BaseModel):
     action:Literal['buy','sell','hold','wait']
+    trade_horizon:Optional[str]=Field(default=None,strict=True,pattern=TRADE_HORIZON_PATTERN,description='自行选择正整数加单位。m为分钟、h为小时、d为交易日。即时买入必填，缺乏可用判断时填null。与建议有效期独立。')
     grams:Optional[float]=Field(default=None,ge=0,allow_inf_nan=False)
     price_condition:Literal['at_or_above','at_or_below','reference','none']='none'
     price_cny:Optional[float]=Field(default=None,gt=0,allow_inf_nan=False)
     entry_trigger_key:Optional[str]=Field(default=None,min_length=1,max_length=64,description='加仓所依赖的复评 condition_key，独立判断填 null')
-    valid_for_minutes:int=Field(default=240,ge=15,le=1440)
+    immediate_buy_case:Optional[ImmediateBuyCase]=Field(default=None,description='即时buy必填；其余填null。价位依据写入reassessment')
+    entry_band:Optional[EntryBand]=Field(default=None,description='即时buy的授权买入区间和最低费后空间；其余填null')
+    valid_for_minutes:Optional[int]=Field(default=None,ge=1,strict=True,description='通常填null，表示不按固定时间到期。仅有明确时间边界时填写距发布的正整数分钟数。')
     reason:str=Field(max_length=1600,description='约300–400字。先比较同情景的每克扣费空间；定量时说明整仓影响。给出取舍依据，省去已列余额、委托参数和价位推导。')
     risk_note:str=Field(max_length=800,description='一句说明会改变本轮建议的风险')
     reassessment:Optional[AdviceReassessment]=None
     position_path:Optional[PositionPath]=Field(default=None,description='新分析填写建仓与退出的关联；无有效账户时null，复用下跌情景，不重复算式')
     downside_scenarios:list[DownsideScenario]=Field(default_factory=list,max_length=2,description='独立比较候选下跌价的加仓/持有/退出；无可支持价位填[]并在reason说明，禁止凑单')
+    exit_cases:Optional[ExitCases]=Field(default=None,description='有可比较的现仓兑现机会时，给部分兑现克重、上涨延续和利润回吐价；无可靠情景填null')
     limit_buy_reviews:list[LimitBuyReview]=Field(default_factory=list,max_length=2,description='新版独立评估低位提前买入方案；无可靠候选也说明具体缺口，未知参数null，不强制买入')
     suggested_orders:list[SuggestedOrder]=Field(default_factory=list,max_length=2,description='本轮适合提前设置的条件单建议；互相独立、同时预留资金和克数。无合适机会填[]，不表示已挂单')
     order_management:list[OrderManagement]=Field(default_factory=list,max_length=5,description='对输入可见的已有挂单逐单给keep/cancel/replace建议，绝不直接执行')
@@ -78,15 +90,42 @@ class LiveAdviceSet(BaseModel):
     zheshang:Optional[LiveAdvice]=None
     minsheng:Optional[LiveAdvice]=None
 
-PROMPT="""
-真实账户规则（live_readonly_accounts）：
-- 只为启用且有输入的账户给人工建议，不执行交易，无输入填null。按risk_profile争取扣费净值增长，允许提前布局、逆势和分批，不要求确认底部、趋势反转或多项利好同时出现，不强制交易。峰值未知不判定回撤触线，成本浮亏单列。
-- minimum_buy_grams只约束建议下限。按本轮机会和整仓风险定量。追加用新报价、仓位和独立依据。参考previous_advice.strategy_review，用完整中文说明。
-- account_risk约束整户扣费净值损失，不直接换算金价折扣或退出幅度。低仓位不自动买卖。拒绝现价仍独立比较低位加仓、持有、退出。压力价不直接作买点或止损，无依据可留空。
-- limit_buy_reviews只评本轮低位候选。旧候选沿用、改动及触价后仍等待须说明新增依据，废弃只在reassessment说明。百分比情景说明适用性，勿随现价固定折价下移。退出可按假设失效或自选损失，不强求独立技术位。现价适合用buy，提前挂买用recommend并给同参买单，不值得用not_worthwhile。有具体待核验前提才用needs_review，未知填null。
-- 现金以本户cash_cny/cash_source为准，现金为0不新增买入。即时买入资金未知可留空数量并说明。买单须有确认资金，卖出不超可卖克数。与现有委托及本轮买卖合计占用，不借待卖收入或别户资金，不重复挂单。过期数据给wait，历史样本只作参考。
-- 组合止损对应同价且倾向卖出的退出情景，说明数量。保护只覆盖确认现仓，以pending_orders为准，未挂则写建议新挂。成交后刷新重评，边界内买单先人工核对撤改，独立京东单不保证先后，休市不保证成交。按原单处理，部分成交用确认的剩余量，未知先核对。
-- 用recent_bank_quotes的本行高低与波动定回调区及突破价。分别评估浅回调、突破后回踩、持续上涨：守区回升、守突破位、现价扣费空间。失守重估。可行填buy_review和zone，未采用的路径写原因。回调price_cny为入区上缘，突破价可高于回踩上限。"""
+
+class DailyImmediateBuyCase(ImmediateBuyCase):
+    base_target_cny: float = Field(gt=0, allow_inf_nan=False, description='从日线基准路径推导的本行卖价，用于核算入场费后空间')
+
+
+class DailyLiveAdvice(LiveAdvice):
+    trade_horizon:Optional[str]=Field(default=None,strict=True,pattern=DAILY_TRADE_HORIZON_PATTERN,
+        description='以交易日为单位自选预期兑现周期，填写正整数加d。新增买入需要日线依据。无足够依据填null。风险可盘中复评。')
+    reassessment:AdviceReassessment=Field(description='给出独立的日线预判与推导，观望也必填。')
+    immediate_buy_case: Optional[DailyImmediateBuyCase] = Field(default=None, description='即时买入填基准目标、弱反弹价和退出价')
+
+
+class DailyLiveAdviceSet(LiveAdviceSet):
+    zheshang:Optional[DailyLiveAdvice]=None
+    minsheng:Optional[DailyLiveAdvice]=None
+
+
+ACCOUNT_HORIZON = "按日线制定波段策略，自选交易日数，机会少时可长期等待，风控可盘中执行。"
+
+ACCOUNT_INPUT_RULES="""- 逐户核对本轮双边报价、余额、持仓、卖费、挂单与风险预算。
+- 用query_market_history自选起止时间。先查已完成的黄金9999日K推演波段，再用浙商当天分时核对执行。核算当前成交用本行实时双边价和费率。"""
+
+ACCOUNT_STRATEGY_RULES="""1. 核对数据和现仓风险。触发后用最新本行买卖价复评。失守时暂停加仓，优先处理现仓和旧挂单。
+2. 自行推导目标价。日线修复即可成为波段机会。用日K波动和驱动推导基准区间、交易日数与失效条件，观望也写在price_basis。黄金9999目标价可直接视为浙商情景卖价，按同一元/克数值，无需换算。证据支持时可估出采样范围之外的目标。
+3. 核算费后空间。用独立推导的本行基准卖价计算入场收益，弱反弹只作压力测算。现金扣待买单占用，整仓风险计现仓、待单及新增仓的退出损失，考虑跳空。
+4. 决定首笔规模。participate账户若日线逻辑成立、基准费后为正、退出明确且整仓损失可控，默认建议现价买入；现价不划算而低位方案成立时，建议提前挂限价单。可在趋势完全确认前建仓，首笔可以是大仓。按把握和损失预算定克重。balanced均衡比较，wait在证据分歧时偏等待。
+5. 给出动作或复评。弱反弹不回本可降低仓位，单独不能否决入场。观望须指出会改变动作的具体反证或执行缺口，并说明可能错过的空间。改判、成交或后续加仓按新快照判断。
+- 防踏空看浅回调、突破和回踩。止亏看失效和分批边界。止盈与防卖飞比较继续持有、部分兑现和退出。"""
+
+ACCOUNT_OUTPUT_RULES="""- 只给启用账户人工建议。无输入填null，数据过期填wait。trade_horizon用交易日数；无交易路径填null，仍给市场预判。
+- 即时buy填写immediate_buy_case及entry_band。用区间上限核算费用、预算和风险，price_condition填none、price_cny填null。
+- 低位可提前挂买时用基准目标填写limit_buy_reviews及匹配的suggested_orders。否则给上涨或回调复评条件，超原买价上限按新双边重估。
+- valid_for_minutes通常填null；具体有效期由明确事件决定。达到保护边界或关键假设失效时可当天退出。"""
+
+PROMPT="\n" + "\n".join(("真实账户规则（live_readonly_accounts）", ACCOUNT_HORIZON,
+                         ACCOUNT_INPUT_RULES, ACCOUNT_STRATEGY_RULES, ACCOUNT_OUTPUT_RULES))
 
 
 def prompt_for(context):
@@ -95,20 +134,32 @@ def prompt_for(context):
 
 
 def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entry_warnings=None,entry_routes=None,
-         submitted_price_events=(),bank_price_guards=None):
+         submitted_price_events=(),bank_price_guards=None,*,require_buy_payoff=False,require_trade_horizon=False,
+         require_entry_band=False, require_daily_horizon=False):
     if not inputs:return
     now=now or datetime.now(timezone.utc)
-    from .jd_live_readonly import enabled_banks,buy_minimums
+    from .jd_live_readonly import enabled_banks,buy_minimums,effective_buy_minimum
     enabled=set(enabled_banks(conn))
     minimums=buy_minimums(conn)
     for bank,raw in advice.items():
         if bank not in enabled:continue
         source=(inputs.get('accounts') or {}).get(bank)
         if raw is None or not source or not source.get('revision'):continue
+        minimum=effective_buy_minimum(minimums.get(bank),source.get('minimum_buy_grams'))
         strict_downside='downside_scenarios' in raw
         strict_entry='limit_buy_reviews' in raw
         strict_path='position_path' in raw
         value=LiveAdvice.model_validate(raw).model_dump();warnings=[]
+        if value['trade_horizon'] is None:
+            value.pop('trade_horizon')
+            if require_trade_horizon and not require_daily_horizon and value['action']=='buy':
+                warnings.append('即时买入缺少交易依据期限，需按所选周期复评')
+        if value['action']=='buy' and (require_buy_payoff or value['immediate_buy_case'] is not None):
+            value['requires_buy_payoff']=True
+        else:
+            value.pop('immediate_buy_case')
+        if band_warning := validate_entry_band(value,source,require_entry_band):
+            warnings.append(band_warning)
         for condition in value['review_conditions']:
             review=condition.get('buy_review')
             if review and review.get('zone') is None:
@@ -125,7 +176,7 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         value['input_position_pct']=source.get('position_pct')
         value['input_quote_status']=(source.get('quote') or {}).get('status')
         value['input_sell_fee_rate']=source.get('sell_fee_rate')
-        value['input_minimum_buy_grams']=minimums.get(bank)
+        value['input_minimum_buy_grams']=minimum
         value['input_quote_at']=(source.get('quote') or {}).get('quoted_at')
         from .jd_live_feedback import price
         value['input_quote_cny']=price((source.get('quote') or {}).get('sell_price_cny')) if value['input_quote_status']=='fresh' else None
@@ -155,8 +206,8 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
                     warnings.append('新增买入与待成交买单的预算合计超过本户可用资金')
         if value['action'] in ('buy','sell') and value['price_condition']!='none' and value['price_cny'] is None:warnings.append('价格条件缺少价格')
         from .jd_live_conditions import validate_structure
-        warnings.extend(validate_structure(value,source,now,minimum_buy_grams=minimums.get(bank)))
-        warnings.extend(minimum_buy_checks(value,minimums.get(bank)))
+        warnings.extend(validate_structure(value,source,now,minimum_buy_grams=minimum))
+        warnings.extend(minimum_buy_checks(value,minimum))
         warnings.extend(validate_proposals(value,source,now))
         from .jd_live_risk import annotate,buy_sizing,protection_state,validate_downside
         warnings.extend(validate_downside(value,source,require=strict_downside))
@@ -164,9 +215,19 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         warnings.extend(validate_entry(value,source,now,require=strict_entry))
         from .jd_live_path import validate as validate_path
         warnings.extend(validate_path(value,source,now,require=strict_path))
+        if value.get('requires_buy_payoff'):
+            from .jd_live_buy_guard import buy_payoff_warning
+            cap = (value.get('entry_band') or {}).get('upper_buy_cny')
+            if payoff_warning:=buy_payoff_warning(value,source,entry_cap=cap):
+                warnings.append(payoff_warning)
         annotate(value,source)
+        if exit_result := exit_comparison(source,value.pop('exit_cases',None)):
+            value['exit_comparison']=exit_result
         value['input_protection']=protection_state(source)
         value['checks']=warnings
+        if require_daily_horizon and not (value.get('trade_horizon') or '').endswith('d'):
+            from .jd_live_buy_guard import block_entries
+            block_entries(value,'新增买入缺少以交易日计的日线依据，需复评')
         warning = (entry_warnings or {}).get(bank)
         routes=(entry_routes or {}).get(bank,[])
         basis=value.get('entry_trigger_key')
@@ -184,13 +245,18 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         if warning:
             from .jd_live_buy_guard import block_entries
             block_entries(value,warning,include_reviews=bank in (entry_warnings or {}))
+        if require_entry_band:
+            from .jd_live_entry_band import publication_check
+            value['publication_entry']=publication_check(conn,bank,value,source,now)
         value['buy_sizing_at_input']=buy_sizing(value)
         from .jd_live_buy_watch import set_watch
         if not bank_guard:
-            set_watch(conn,bank,analyst,value,source,now,minimums.get(bank))
+            set_watch(conn,bank,analyst,value,source,now,minimum,include_sampled_breakouts=not require_daily_horizon)
         value['validation_version']=1
+        duration = value['valid_for_minutes']
+        expires_at = (now + timedelta(minutes=duration)).isoformat() if duration is not None else None
         conn.execute('INSERT OR IGNORE INTO jd_live_advice(bank,analyst,view_id,created_at,expires_at,snapshot_revision,advice_json) VALUES(?,?,?,?,?,?,?)',
-            (bank,analyst,view_id,now.isoformat(),(now+timedelta(minutes=value['valid_for_minutes'])).isoformat(),source['revision'],json.dumps(value,ensure_ascii=False)))
+            (bank,analyst,view_id,now.isoformat(),expires_at,source['revision'],json.dumps(value,ensure_ascii=False)))
 
 
 def notification_events(conn,analyst,view_id,*,now=None,selected_bank=None,include_recorded=False):
@@ -256,7 +322,7 @@ def notification_events(conn,analyst,view_id,*,now=None,selected_bank=None,inclu
         from .jd_live_notice import body as notification_body
         if deferred:
             action='买入提醒待确认'
-            body='当前报价已涨出本轮分析的回踩区。建议在有效期内恢复可执行后，才会发送买入提醒。'
+            body=(current.get('entry_pause_reason') or '当前报价已涨出本轮分析的回踩区') + '。建议恢复可执行后会发送买入提醒。'
         else:
             body=notification_body(account,current,value,notice_reasons,proposal_notice and not value.get('suggested_orders')
                                    and not value.get('immediate_buy_paused'))

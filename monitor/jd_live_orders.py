@@ -55,8 +55,12 @@ def record(conn,bank,orders,at):
             previous=conn.execute('SELECT data_json FROM jd_live_orders WHERE bank=? AND order_key=?',(bank,order['order_key'])).fetchone()
             links=dict((json.loads(previous[0]) if previous else {}).get('advice_links',{}))
             if order.get('created_at'):
-                for row in conn.execute('SELECT id,analyst,created_at,advice_json FROM jd_live_advice WHERE bank=? AND julianday(created_at)<=julianday(?) AND julianday(expires_at)>=julianday(?) ORDER BY id DESC LIMIT 30',
-                                        (bank,order['created_at'],order['created_at'])):
+                for row in conn.execute('''SELECT a.id,a.analyst,a.created_at,a.advice_json FROM jd_live_advice a
+                        WHERE a.bank=:bank AND julianday(a.created_at)<=julianday(:created)
+                        AND (julianday(a.expires_at)>=julianday(:created) OR (a.expires_at IS NULL AND NOT EXISTS (
+                            SELECT 1 FROM jd_live_advice newer WHERE newer.bank=a.bank AND newer.analyst=a.analyst
+                            AND newer.id>a.id AND julianday(newer.created_at)<=julianday(:created))))
+                        ORDER BY a.id DESC LIMIT 30''', {'created':order['created_at'], 'bank':bank}):
                     value=json.loads(row[3])
                     matched=progress(value,row[2],[order])['status']!='not_observed' or any(
                         proposal_progress(p,row[2],[order],value.get('valid_for_minutes',240))['status']!='not_observed'
@@ -100,8 +104,10 @@ def progress(advice,created_at,orders):
     for order in orders:
         if advice['action'] not in ('buy','sell') or order.get('action')!=advice['action']:continue
         try:
-            if datetime.fromisoformat(order['created_at'])<datetime.fromisoformat(created_at):continue
-            if datetime.fromisoformat(order['created_at'])>datetime.fromisoformat(created_at)+timedelta(minutes=advice.get('valid_for_minutes',240)):continue
+            start, submitted = map(datetime.fromisoformat, (created_at, order['created_at']))
+            duration = advice.get('valid_for_minutes',240)
+            if submitted < start or duration is not None and submitted > start + timedelta(minutes=duration):
+                continue
             grams,price=advice.get('grams'),advice.get('price_cny')
             if not grams or not price or order.get('grams') is None or order.get('price_cny') is None:continue
             if abs(order['grams']-grams)>max(.05,grams*.001) or abs(order['price_cny']-price)>price*.001:continue
@@ -123,7 +129,9 @@ def progress(advice,created_at,orders):
 def proposal_progress(proposal,created_at,orders,valid_for_minutes=240):
     from .jd_live_conditions import stamp
     start,end=stamp(created_at),stamp(proposal.get('expires_at'))
-    if start and end:valid_for_minutes=min(valid_for_minutes,max(0,(end-start).total_seconds()/60))
+    if start and end:
+        order_minutes=max(0,(end-start).total_seconds()/60)
+        valid_for_minutes=min(valid_for_minutes,order_minutes) if valid_for_minutes is not None else order_minutes
     kind=proposal['kind']
     return progress({**proposal,'action':'buy' if kind=='limit_buy' else 'sell',
                      'price_condition':'at_or_below' if kind=='limit_buy' else 'at_or_above' if kind=='limit_sell' else 'none',

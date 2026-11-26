@@ -10,6 +10,7 @@ from .trade_costs import cost_reference, number
 
 MAX_GAP = timedelta(minutes=3)
 WATCH_WINDOW = timedelta(hours=1)
+SWING_WINDOWS_HOURS = (2, 4)
 CONTINUATION_HOLD_MINUTES = 3
 CONTINUATION_MIN_QUOTES = 3
 BREAKOUT_MODES = ('continuation', 'retest')
@@ -68,13 +69,14 @@ def record(conn, bank, point):
                          (bank, utc_text(observed - timedelta(days=40))))
 
 
-def quote_tape(conn, bank, after, point):
+def quote_tape(conn, bank, after, point, *, timely_only=False):
     """Ordered distinct bank quotes through the current sample, as known when observed."""
     rows = conn.execute(
-        'SELECT quoted_at,buy_price_cny,sell_price_cny FROM jd_live_quote_samples '
+        'SELECT quoted_at,observed_at,buy_price_cny,sell_price_cny FROM jd_live_quote_samples '
         'WHERE bank=? AND quoted_at>? AND quoted_at<=? AND observed_at<=? ORDER BY quoted_at',
         (bank, utc_text(after), utc_text(point[0]), utc_text(point[1])))
-    quotes = {at: (buy, sell) for at, buy, sell in rows}
+    quotes = {at: (buy, sell) for at, observed, buy, sell in rows
+              if not timely_only or timedelta(0) <= stamp(observed) - stamp(at) <= MAX_GAP}
     quotes[utc_text(point[0])] = point[2:]
     return [(stamp(at), buy, sell) for at, (buy, sell) in sorted(quotes.items())]
 
@@ -188,6 +190,29 @@ def earlier_bank_breakout(ranges, nearby, current_buy):
             'reason': '突破本行更早高位后持续走高，再评估延续空间。'}
 
 
+def swing_quote_windows(tape, anchor, buy, fee):
+    """Historical price range, quote coverage, and today's entry valued at the sampled sell high."""
+    windows = {}
+    for hours in SWING_WINDOWS_HOURS:
+        start = anchor - timedelta(hours=hours)
+        samples = [point for point in tape if point[0] > start]
+        label = f'{hours}h'
+        windows[label] = {'n': len(samples)}
+        if len(samples) < 2:
+            continue
+        times = [start, *(at for at, _, _ in samples)]
+        max_gap = max(right - left for left, right in zip(times, times[1:]))
+        sell_high = max(price for _, _, price in samples)
+        windows[label].update(
+            from_at=utc_text(samples[0][0]), max_gap_seconds=int(max_gap.total_seconds()),
+            buy_low_cny=min(price for _, price, _ in samples), buy_high_cny=max(price for _, price, _ in samples),
+            sell_high_cny=sell_high,
+        )
+        if net := cost_reference(sell_high, fee):
+            windows[label]['net_cny_per_gram'] = round(net['net_sell_price_cny'] - buy, 2)
+    return windows
+
+
 def quote_context(conn, account, now):
     """Compact price history and fee-adjusted rebound reference aligned to the current bank quote."""
     current = sample(account, now)
@@ -196,7 +221,9 @@ def quote_context(conn, account, now):
     anchor, _, buy, sell = current
     start = anchor - WATCH_WINDOW
     has_samples = conn.execute("SELECT 1 FROM sqlite_master WHERE name='jd_live_quote_samples'").fetchone()
-    tape = quote_tape(conn, account['bank'], start, current) if has_samples else [(anchor, buy, sell)]
+    swing_start = anchor - timedelta(hours=max(SWING_WINDOWS_HOURS))
+    swing_tape = quote_tape(conn, account['bank'], swing_start, current, timely_only=True) if has_samples else [(anchor, buy, sell)]
+    tape = [point for point in swing_tape if point[0] > start]
     points = [(at, price) for at, price, _ in tape]
     recent = [(at, p) for at, p in points if anchor - timedelta(minutes=10) < at]
     available = len(recent) >= 3 and recent[-1][0] - recent[0][0] >= timedelta(minutes=2)
@@ -214,6 +241,7 @@ def quote_context(conn, account, now):
     if ranges:
         context['earlier_sampled_ranges'] = ranges
     fee = account.get('sell_fee_rate')
+    context['swing_windows'] = swing_quote_windows(swing_tape, anchor, buy, fee)
     if available and (ref := cost_reference(sell_high, fee)):
         context['break_even_buy_at_sampled_sell_high_cny'] = ref['net_sell_price_cny']
         levels = {'hour_high': sell_high}
@@ -348,7 +376,7 @@ def watch_deadline(advice, condition):
     watch = advice.get('buy_watch') if extended(condition) else None
     deadline = stamp((watch or {}).get('expires_at') or advice.get('expires_at'))
     cutoff = candidate_deadline(advice, condition)
-    return min(deadline, cutoff) if deadline and cutoff else deadline
+    return min(deadline, cutoff) if deadline and cutoff else deadline or cutoff
 
 
 def queued_route(route, advice, source_advice_id, now):
@@ -376,7 +404,7 @@ def buy_review_terms(condition):
             *[zone.get(key) for key in ('floor_cny', 'weak_target_cny', 'risk_exit_cny')])
 
 
-def set_watch(conn, bank, analyst, value, source, now, minimum):
+def set_watch(conn, bank, analyst, value, source, now, minimum, *, include_sampled_breakouts=True):
     """Keep a live window across identical advice and reopen it once expired."""
     from .controls import control
     from .trading_hours import trading_session
@@ -399,7 +427,7 @@ def set_watch(conn, bank, analyst, value, source, now, minimum):
     if invalidated:
         return
     # Program-managed observations are independent of the model's condition limit.
-    if value['action'] in ('wait', 'hold') and evidence.get('status') == 'available':
+    if include_sampled_breakouts and value['action'] in ('wait', 'hold') and evidence.get('status') == 'available':
         prior = {bool(c['bank_breakout'].get('earlier_high')): c for c in previous.get('review_conditions', [])
                  if prior_active and c.get('bank_breakout')}
         nearby = prior.get(False) or bank_breakout_condition(evidence['buy_price_windows_15m'])
@@ -427,7 +455,7 @@ def set_watch(conn, bank, analyst, value, source, now, minimum):
     if same_plan and prior_active:
         value['buy_watch'] = prior_watch
         return
-    duration = max(WATCH_WINDOW, timedelta(minutes=value['valid_for_minutes']))
+    duration = max(WATCH_WINDOW, timedelta(minutes=value.get('valid_for_minutes') or 0))
     close = stamp(session.get('close_at')) or now + duration
     value['buy_watch'] = {'id': f'{generation}-{fingerprint}-{int(now.timestamp()*1_000_000)}', 'signature': fingerprint,
                           'starts_at': utc_text(now),
@@ -511,10 +539,12 @@ def advance(state, condition, at, buy, *, breakout_mode=None):
     bank_breakout = condition.get('bank_breakout')
     if stage in ('confirmed', 'episode_reviewed') or (previous_at and at <= previous_at):
         return state
+    pullback = zoned_pullback(condition)
     if stage == 'above_cap':
-        if not zoned_pullback(condition) or buy > min(condition['price_cny'], condition['buy_review']['max_buy_price_cny']):
+        if not pullback:
             return state
-        state = {}
+        # Existing watches may have paused at a cap under the old recovery rule.
+        state = {**state, 'stage': 'touched', 'hold_since': None, 'confirmed_at': None} if state.get('touched_at') else {}
     if stage == 'pullback_lost' and not bank_breakout:
         return track_after_floor_loss(state, condition, at, buy) if zoned_pullback(condition) else state
     if stage == 'pullback_lost':
@@ -546,7 +576,7 @@ def advance(state, condition, at, buy, *, breakout_mode=None):
     if floor is not None and buy < floor:
         return (track_after_floor_loss(state, condition, at, buy) if zoned_pullback(condition)
                 else {**state, 'stage': 'pullback_lost', 'hold_since': None})
-    if buy > cap and not (zone and stage == 'touched'):
+    if buy > cap and not pullback and not (zone and stage == 'touched'):
         return {**state, 'stage': 'above_cap', 'hold_since': None}
     if breakout and stage == 'touched':
         if buy > trigger or buy >= state['peak'] or (zone and buy > cap):
@@ -556,9 +586,7 @@ def advance(state, condition, at, buy, *, breakout_mode=None):
     if zone and not breakout and stage == 'touched':
         trough = min(state.get('trough', buy), buy)
         state['trough'] = trough
-        if buy > cap and trough <= cap:
-            return {**state, 'stage': 'above_cap'}
-        if buy <= trough or buy > cap or buy < recovery:
+        if buy <= trough or buy < recovery:
             return state
         state['stage'] = 'retest'
     if buy < recovery:
@@ -578,8 +606,8 @@ def advance_watch(previous, condition, at, buy):
     if previous.get('stage') not in ('confirmed', 'episode_reviewed') or not last or at <= last:
         return advance(previous, condition, at, buy, breakout_mode=mode)
     review = condition.get('buy_review')
-    above_cap = review and buy > review['max_buy_price_cny']
-    if at - last > MAX_GAP and not (above_cap and zoned_pullback(condition)):
+    above_cap = review and buy > review['max_buy_price_cny'] and not zoned_pullback(condition)
+    if at - last > MAX_GAP:
         return advance({}, condition, at, buy, breakout_mode=mode)
     if condition.get('bank_breakout') and buy < condition['price_cny']:
         return failed_breakout(at, buy)
@@ -588,8 +616,10 @@ def advance_watch(previous, condition, at, buy):
         step['stage'] = 'above_cap'
     elif review and review.get('zone') and buy < review['recovery_price_cny']:
         stage = 'pullback_lost' if buy < review['zone']['floor_cny'] else 'retest'
-        if stage == 'pullback_lost' and zoned_pullback(condition):
-            return track_after_floor_loss(step, condition, at, buy)
+        if zoned_pullback(condition):
+            if stage == 'pullback_lost':
+                return track_after_floor_loss(step, condition, at, buy)
+            return advance({}, condition, at, buy, breakout_mode=mode)
         step.update(stage=stage, hold_since=None, confirmed_at=None)
     return step
 
@@ -607,14 +637,23 @@ def confirmed_route(condition, stage, price, boundary, advice):
             **({'source_advice_id': advice['id']} if not extended(condition) else {}),
             **({'position_boundary_cny': boundary} if boundary is not None else {}),
             **({'confirmation_mode': mode} if mode else {}),
-            **({'buy_review': review} if review else {'bank_breakout': condition['bank_breakout']})}
+            **({'buy_review': review} if review else {'bank_breakout': condition['bank_breakout']}),
+            **({'above_original_buy_cap': stage['last_price_cny'] > review['max_buy_price_cny']}
+               if zoned_pullback(condition) else {})}
+
+
+def refresh_recovery_prices(routes, buy):
+    return [{**route, 'above_original_buy_cap': buy > route['buy_review']['max_buy_price_cny']}
+            if buy is not None and zoned_pullback(route) else route for route in routes]
 
 
 def entry_review_reason(bank, routes):
     from .jd_live_readonly import PRODUCTS
 
     modes = {r.get('confirmation_mode') for r in routes}
-    if any((r.get('bank_breakout') or {}).get('earlier_high') for r in routes):
+    if any(r.get('above_original_buy_cap') for r in routes):
+        label = '回调收复已确认且超过原买价上限'
+    elif any((r.get('bank_breakout') or {}).get('earlier_high') for r in routes):
         label = '突破更早高位后持续走高'
     elif 'continuation' in modes:
         label = '突破后持续走高与回踩均已确认' if 'retest' in modes else '突破后持续走高'
@@ -642,7 +681,8 @@ def advance_observation(condition, tape, stage):
     reentered = False
     for at, buy, _ in tape:
         step = advance_watch(stage, condition, at, buy)
-        if stage.get('stage') == 'above_cap' and step.get('stage') == 'touched':
+        if (zoned_pullback(condition) and step.get('stage') == 'touched'
+                and step.get('touched_at') != stage.get('touched_at')):
             reentered = True
         if step.get('confirmed_at') != stage.get('confirmed_at'):
             confirmation_price = buy if step.get('stage') == 'confirmed' else None
@@ -806,6 +846,7 @@ def pending_events(conn, model, now):
     from .jd_live_buy_guard import (ENTRY_EVENT_PREFIX, active_routes, plain_buy_levels, plain_buy_observation,
                                    reviewed_breakout, reviewed_price_observation, stored_price_condition, with_active_routes)
     from .jd_live_readonly import accounts, review_context_current
+    from .jd_live_conditions import advice_window_open
 
     def validated(event, discarded):
         event_id, data = event['id'], event.get('data') or {}
@@ -840,14 +881,14 @@ def pending_events(conn, model, now):
                     renewed = data.get('renewed_pullback')
                     if renewed and latest[0] != data['advice_id']:
                         return discard_plain_buy('advice_replaced')
-                    if not renewed and now >= stamp(origin['expires_at']):
+                    if not renewed and not advice_window_open(origin['expires_at'], now):
                         return discard_plain_buy('advice_expired')
                     current_conditions=json.loads(latest[2]).get('review_conditions',[])
                     levels=plain_buy_levels(current_conditions,condition['condition'])
                     if latest[0] != data['advice_id']:
                         if latest[3] != revision:
                             return discard_plain_buy('account_changed')
-                        if now >= stamp(latest[1]):
+                        if not advice_window_open(latest[1], now):
                             return discard_plain_buy('advice_expired')
                         if data['condition_key'] not in levels:
                             return discard_plain_buy('advice_replaced')
@@ -893,6 +934,7 @@ def pending_events(conn, model, now):
                 if watch and boundary is not None:
                     routes = [{'position_boundary_cny': boundary, **route} for route in routes]
                 routes = active_routes(conn, current[0], routes, now)
+                routes = refresh_recovery_prices(routes, number((current[0].get('quote') or {}).get('buy_price_cny')))
                 routes = [r for r in routes if not r.get('bank_breakout') or not reviewed_breakout(
                     conn, model, current[0], r['threshold_cny'], now, r.get('confirmation_mode'),
                     earlier=r['bank_breakout'].get('earlier_high', False))]
@@ -1052,6 +1094,7 @@ def request(store, account, advice, now, point):
                         if (r := queued_route(original, advice, existing['data'].get('advice_id'), observed))] + confirmed
             retained = [r for r in evidence if (step := updated.get(r['condition_key'], {})).get('stage') == 'confirmed'
                         and step.get('confirmed_at') == r['confirmed_at']]
+            retained = refresh_recovery_prices(retained, point[2])
             if not retained:
                 events['pending'].remove(existing)
                 write(conn, model, events)

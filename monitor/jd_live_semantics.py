@@ -30,6 +30,8 @@ def immediate_signature(value):
         result['grams']=value.get('grams')
         if value.get('price_condition') in ('at_or_above','at_or_below'):
             result.update(price_condition=value['price_condition'],price_cny=value.get('price_cny'))
+        if band:=value.get('entry_band'):
+            result['entry_band']={k:band.get(k) for k in ('lower_buy_cny','min_net_cny_per_gram')}
     return result
 
 

@@ -159,11 +159,12 @@ def run_frozen(analyst,request,usage):
 
 
 def run_locked(analyst,context,usage,*,frozen_request=None):
-    from .ai import strict_schema,STRUCTURE_SYSTEM,CODEX_TIMEOUT_SECONDS
+    from .ai import ClaudeCodeResult, strict_schema, CODEX_TIMEOUT_SECONDS
     prepare_clock=time.monotonic()
     settings=analyst.settings;name=getattr(analyst,'analyst','codex')
     optimized=settings.ai_optimize
-    persistent=optimized and settings.codex_resume_enabled and hasattr(analyst,'store')
+    persistent=(optimized and settings.codex_resume_enabled and hasattr(analyst,'store')
+                and not context.get('live_readonly_accounts'))
     now=utc_now();key='codex_session:'+name
     generation=getattr(analyst,'_generation',0)
     previous={}
@@ -173,10 +174,12 @@ def run_locked(analyst,context,usage,*,frozen_request=None):
     if persistent:
         with closing(sqlite3.connect(settings.db_path,timeout=10)) as conn:
             generation=control(conn,name)['generation'];previous=read_state(conn,key)
-    schema=frozen_request['schema'] if frozen_request else strict_schema(analyst.result_type(context).model_json_schema())
-    from .jd_live_advice import prompt_for as live_advice_prompt
-    system=frozen_request['system'] if frozen_request else analyst.research_system()+'\n\n'+STRUCTURE_SYSTEM+analyst.trading_system(context)+'\n\n'+analyst.result_instructions()+live_advice_prompt(context)
+    # Frozen requests keep their archived schema, including older hourly horizons.
+    result_model = ClaudeCodeResult if frozen_request and settings.ai_trading_mode == 'live_only' else analyst.result_type(context)
+    schema=frozen_request['schema'] if frozen_request else strict_schema(result_model.model_json_schema())
+    system=frozen_request['system'] if frozen_request else analyst.analysis_system(context)
     restrict_local_tools = bool(frozen_request) or settings.ai_trading_mode == 'live_only'
+    allow_evidence_router = bool(not frozen_request and context.get('live_readonly_accounts'))
     fingerprint=hashlib.sha256(dumps([system,schema,analyst.model,settings.ai_max_searches,settings.ai_history_max_queries,
                                       restrict_local_tools]).encode()).hexdigest()
     session,reset=choose_session(previous,fingerprint,generation,settings,now) if persistent else (None,'disabled')
@@ -216,7 +219,8 @@ def run_locked(analyst,context,usage,*,frozen_request=None):
             if restrict_local_tools:
                 # Keep only native search and the explicitly configured evidence tools below.
                 cmd+=['-c','mcp_servers={}']
-                for feature in ('apps','code_mode_host','multi_agent','multi_agent_v2','shell_tool','unified_exec',
+                cmd+=['-c','features.code_mode_host='+dumps(allow_evidence_router)]
+                for feature in ('apps','multi_agent','multi_agent_v2','shell_tool','unified_exec',
                                 'skill_search','image_generation','view_image'):
                     cmd+=['-c','features.'+feature+'=false']
                 cmd+=['-c','features.skip_host_skill_discovery=true']
@@ -239,7 +243,7 @@ def run_locked(analyst,context,usage,*,frozen_request=None):
             if proc.returncode!=0 or not out_path.exists():raise RuntimeError(f'Codex exit {proc.returncode}: no valid final output')
             raw_output=out_path.read_text(encoding="utf-8")
             record(usage,"structured_response",raw_output)
-            parsed=analyst.result_type(context).model_validate_json(raw_output)
+            parsed=result_model.model_validate_json(raw_output)
         if persistent:
             with closing(sqlite3.connect(settings.db_path,timeout=10)) as conn, conn:
                 if active(conn,name,generation) and events.thread:

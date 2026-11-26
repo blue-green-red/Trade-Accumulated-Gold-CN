@@ -194,11 +194,11 @@ class SpeedTests(unittest.TestCase):
         cmd = self.calls[-1][0]
         self.assertIn('--search', cmd)
         self.assertNotIn('web_search="disabled"', cmd)
-        for option in ('mcp_servers={}', 'features.code_mode_host=false', 'features.apps=false',
+        for option in ('mcp_servers={}', 'features.code_mode_host=true', 'features.apps=false',
                        'features.multi_agent=false', 'features.shell_tool=false', 'features.unified_exec=false',
                        'features.skill_search=false', 'features.skip_host_skill_discovery=true'):
             self.assertIn(option, cmd)
-        self.assertIn('mcp_servers.account_history.enabled_tools=["fetch_public_page"]', cmd)
+        self.assertIn('mcp_servers.account_history.enabled_tools=["fetch_public_page", "query_market_history"]', cmd)
 
 
 if __name__=='__main__':unittest.main()

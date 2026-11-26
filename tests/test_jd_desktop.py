@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -8,15 +9,59 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from monitor.jd_desktop import (
-    CASH_SOURCE, SELL_COUPON_POPUP, DesktopReader, empty_waiting_orders, parse_cash_panel, parse_product,
+    CASH_SOURCE, SELL_COUPON_POPUP, SW_SHOWNOACTIVATE, DesktopReader, buy_gram_rule, empty_waiting_orders,
+    parse_cash_panel, parse_product,
     process_review, request_review, review_state, sync_desktop, write_review,
 )
-from monitor.jd_live_readonly import accounts, ensure_schema, record_success, set_enabled_banks
+from monitor.jd_live_readonly import accounts, ensure_schema, model_input, record_success, set_enabled_banks
 from monitor.jd_desktop_prefill import arm, poll, trade_plan
 from monitor.store import Store
 
 
+class TransientDesktopRead(Exception):
+    pass
+
+
 class DesktopSnapshotTests(unittest.TestCase):
+    def test_minimized_window_is_restored_before_reading_the_fresh_product_tree(self):
+        window = SimpleNamespace(CurrentNativeWindowHandle=100)
+        refreshed_window = object()
+        hidden = Mock(CurrentIsOffscreen=True)
+        visible = Mock(CurrentIsOffscreen=False)
+        for page in (hidden, visible):
+            page.GetCurrentPropertyValue.return_value = (
+                "https://dingpan.jd.com/finance-gold/gold-standard/home/?productSku=1961543816")
+        reader = object.__new__(DesktopReader)
+        reader.user32, reader.uia, reader.client = Mock(), Mock(), Mock()
+        reader.windows = Mock(return_value=[window])
+        reader.user32.IsIconic.side_effect = [True, True, False, False]
+        reader.user32.ShowWindowAsync.return_value = True
+        reader.client.ElementFromHandle.return_value = refreshed_window
+        reader.elements = Mock(side_effect=[[hidden], [visible]])
+
+        with patch("monitor.jd_desktop.time.sleep"):
+            self.assertIs(reader.product_page("zheshang"), visible)
+
+        reader.user32.ShowWindowAsync.assert_called_once_with(100, SW_SHOWNOACTIVATE)
+        self.assertEqual(reader.client.ElementFromHandle.call_count, 2)
+        self.assertTrue(all(call.args[0] is refreshed_window for call in reader.elements.call_args_list))
+
+    def test_visible_window_does_not_receive_a_restore_request(self):
+        window = SimpleNamespace(CurrentNativeWindowHandle=200)
+        reader = object.__new__(DesktopReader)
+        reader.user32, reader.uia, reader.client = Mock(), Mock(), Mock()
+        reader.windows = Mock(return_value=[window])
+        reader.user32.IsIconic.return_value = False
+        reader.visible_products = Mock(return_value=[("zheshang", object())])
+        self.assertEqual(len(list(reader.products(("zheshang",)))), 1)
+        reader.user32.ShowWindowAsync.assert_not_called()
+        reader.client.ElementFromHandle.assert_not_called()
+
+    def test_buy_weight_rule_requires_an_exact_positive_minimum_and_step(self):
+        self.assertEqual(buy_gram_rule(["1.1克起购，0.01克递增"]), (Decimal("1.1"), Decimal("0.01")))
+        self.assertIsNone(buy_gram_rule(["1克起购，0克递增"]))
+        self.assertIsNone(buy_gram_rule(None))
+
     def test_zero_balance_requires_bank_and_gold_electronic_account(self):
         labels = ["买入金额", "付款账户", "浙商银行", "(余额", "¥0.00", ")", "买金专户，交易无限额", "立即买入"]
         self.assertEqual(parse_cash_panel(labels, "zheshang"), 0)
@@ -39,28 +84,130 @@ class DesktopSnapshotTests(unittest.TestCase):
                 ensure_schema(store.conn)
                 set_enabled_banks(store.conn, ["zheshang"])
                 reader = Mock()
+                grams = "1.0023"
                 reader.read.side_effect = lambda banks, at: {
                     "zheshang": parse_product(
-                        ["持仓克重", "1.0023", "成本均价(元/克)", "600", "浙商实时金价(元/克)", "610"],
+                        ["持仓克重", grams, "成本均价(元/克)", "600", "浙商实时金价(元/克)", "610"],
                         "zheshang", at,
                     ),
                 }
                 captured = datetime.now(timezone.utc).isoformat()
-                reader.refresh_panels.return_value = {"cash": (0.0, captured), "orders": captured}
+                buy_rule={"minimum_grams": 1.1, "step_grams": .01}
+                reader.refresh_panels.return_value = {"cash": (0.0, captured), "orders": captured,
+                                                     "buy_gram_rule": (buy_rule, captured)}
                 self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "completed")
                 sync_desktop(store, reader)
                 row = accounts(store.conn, include_advice=False)[0]
                 self.assertEqual(row["component_times"]["cash_balance"], captured)
+                self.assertEqual(row["component_times"]["buy_gram_rule"], captured)
+                account=model_input(store.conn)["accounts"]["zheshang"]
+                self.assertEqual(account["minimum_buy_grams"], 1.1)
+                self.assertEqual(account["buy_gram_rule"], buy_rule)
                 self.assertEqual(row["cash_source"], CASH_SOURCE)
                 self.assertTrue(row["pending_orders"]["complete"])
-                self.assertIsNone(row.get("quote"))
+                self.assertEqual(row["quote"], {
+                    "buy_price_cny": 610, "sell_price_cny": 610,
+                    "quoted_at": row["fetched_at"], "time_basis": "desktop_observation", "status": "fresh",
+                })
                 self.assertEqual(row["display_price"]["price_cny"], 610)
+                grams = "2.0023"
+                sync_desktop(store, reader)
+                after_fill = accounts(store.conn, include_advice=False)[0]
+                self.assertIsNone(after_fill.get("cash_cny"))
+                self.assertEqual(after_fill["buy_gram_rule"], buy_rule)
+                expired_rule_at = datetime.fromisoformat(captured) + timedelta(seconds=901)
+                expired = accounts(store.conn, expired_rule_at, include_advice=False)[0]
+                self.assertNotIn("buy_gram_rule", expired)
                 record_success(store.conn, "zheshang", {"cash_cny": 1000, "cash_source": "jd_electronic_account_api"})
                 sync_desktop(store, reader)
                 row = accounts(store.conn, include_advice=False)[0]
                 self.assertIsNone(row.get("cash_cny"))
+                self.assertNotIn("minimum_buy_grams",row)
             finally:
                 store.conn.close()
+
+    def test_common_desktop_quote_enters_the_bank_tape_and_expires(self):
+        from monitor.jd_live_sync import review_after_sync
+
+        observed = datetime(2026, 11, 24, 6, tzinfo=timezone.utc)
+        labels = ["持仓克重", "10", "浙商实时金价(元/克)", "780.50"]
+        with TemporaryDirectory() as root:
+            store = Store(Path(root) / "monitor.db")
+            try:
+                ensure_schema(store.conn)
+                set_enabled_banks(store.conn, ["zheshang"])
+                reader = Mock()
+                reader.read.return_value = {"zheshang": parse_product(labels, "zheshang", observed.isoformat())}
+                with patch("monitor.jd_desktop.datetime", wraps=datetime) as desktop_clock:
+                    desktop_clock.now.return_value = observed
+                    self.assertEqual(sync_desktop(store, reader), "completed")
+                review_after_sync(store, observed)
+                row = store.conn.execute(
+                    "SELECT buy_price_cny,sell_price_cny FROM jd_live_quote_samples WHERE bank='zheshang'"
+                ).fetchone()
+                self.assertEqual(tuple(row), (780.50, 780.50))
+                source = model_input(store.conn, observed)["accounts"]["zheshang"]
+                self.assertEqual(source["quote"]["status"], "fresh")
+                self.assertEqual(source["component_times"]["quote"], observed.isoformat())
+                self.assertAlmostEqual(source["new_buy_break_even_sell_cny"], 783.63)
+                later = accounts(store.conn, observed + timedelta(seconds=181), include_advice=False)[0]
+                self.assertEqual(later["quote"]["status"], "historical")
+            finally:
+                store.conn.close()
+
+    def test_core_read_retries_a_transient_error_and_an_empty_document(self):
+        with TemporaryDirectory() as root:
+            store = Store(Path(root) / "monitor.db")
+            try:
+                ensure_schema(store.conn)
+                set_enabled_banks(store.conn, ["zheshang"])
+                reader = Mock()
+                reader.read.side_effect = [
+                    TransientDesktopRead(), {},
+                    {"zheshang": parse_product(["持仓克重", "3", "浙商实时金价(元/克)", "780"],
+                                              "zheshang", datetime.now(timezone.utc).isoformat())},
+                ]
+                with patch("monitor.jd_desktop.UI_READ_ERRORS", (TransientDesktopRead,)), \
+                        patch("monitor.jd_desktop.time.sleep") as sleep, \
+                        self.assertLogs("monitor.jd_desktop", level="WARNING"):
+                    self.assertEqual(sync_desktop(store, reader), "completed")
+                self.assertEqual(reader.read.call_count, 3)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+                self.assertEqual(accounts(store.conn, include_advice=False)[0]["quote"]["status"], "fresh")
+            finally:
+                store.conn.close()
+
+    def test_full_refresh_rereads_core_after_a_hidden_product_page_is_uncovered(self):
+        with TemporaryDirectory() as root:
+            store = Store(Path(root) / "monitor.db")
+            try:
+                ensure_schema(store.conn)
+                set_enabled_banks(store.conn, ["zheshang"])
+                reader = Mock()
+                now = datetime.now(timezone.utc).isoformat()
+                result = {"zheshang": parse_product(
+                    ["持仓克重", "3", "浙商实时金价(元/克)", "780"], "zheshang", now)}
+                reader.read.side_effect = [{}, {}, {}, result]
+                reader.refresh_panels.return_value = {"cash": (0, now), "orders": now}
+                with patch("monitor.jd_desktop.time.sleep"):
+                    self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "completed")
+                self.assertEqual([call[0] for call in reader.mock_calls],
+                                 ["read", "read", "read", "refresh_panels", "read"])
+                account = accounts(store.conn, include_advice=False)[0]
+                self.assertEqual(account["quote"]["status"], "fresh")
+                self.assertTrue(account["pending_orders"]["complete"])
+            finally:
+                store.conn.close()
+
+    def test_missing_display_quote_and_bank_fee_override(self):
+        at = datetime.now(timezone.utc).isoformat()
+        labels = ["持仓克重", "10", "民生实时金价(元/克)", "780"]
+        self.assertIsNone(parse_product(labels, "zheshang", at)["quote"])
+        env = {"GOLD_JD_DESKTOP_MINSHENG_SELL_FEE_RATE": "0.0035"}
+        with patch.dict(os.environ, env):
+            row = parse_product(labels, "minsheng", at)
+        self.assertEqual(row["quote"]["sell_price_cny"], 780)
+        self.assertEqual(row["sell_fee_rate"], 0.0035)
 
 
 class DesktopReviewTests(unittest.TestCase):
@@ -72,6 +219,107 @@ class DesktopReviewTests(unittest.TestCase):
         self.addCleanup(self.conn.close)
         ensure_schema(self.conn)
         set_enabled_banks(self.conn, ["zheshang"])
+
+    def test_returns_from_the_verified_orders_page_to_the_product(self):
+        from monitor.jd_desktop import ORDER_TABS, ORDERS_PATH
+
+        reader = Mock()
+        bank, page = "zheshang", object()
+        reader.products.side_effect = [[(bank, page)], [], [(bank, object())]]
+        reader.labels.return_value = list(ORDER_TABS.values()) + ["预约买入"]
+        reader.dialogs.return_value = []
+
+        DesktopReader.return_from_orders(reader, bank)
+
+        reader.close_orders_panel.assert_called_once_with(bank)
+        self.assertEqual(reader.products.call_args_list[0].args, ((bank,), ORDERS_PATH))
+        self.assertEqual(reader.products.call_args_list[-1].args, ((bank,),))
+
+    def test_does_not_close_an_orders_page_with_a_confirmation_dialog(self):
+        from monitor.jd_desktop import ORDER_TABS
+
+        reader = Mock()
+        reader.products.return_value = [("zheshang", object())]
+        reader.labels.return_value = list(ORDER_TABS.values())
+        reader.dialogs.return_value = [object()]
+
+        with self.assertRaises(ValueError):
+            DesktopReader.return_from_orders(reader, "zheshang")
+        reader.close_orders_panel.assert_not_called()
+
+    def test_refresh_reads_and_closes_an_existing_buy_panel_before_reading_orders(self):
+        reader = Mock()
+        reader.market_panel_visible.side_effect = [True, True, False]
+        reader.read.return_value = {"zheshang": {"cash_cny": 0, "component_times": {"cash_balance": "observed"}}}
+        reader.products.side_effect = [[], [object()]]
+        reader.read_empty_orders.return_value = True
+
+        refreshed = DesktopReader.refresh_panels(reader, "zheshang")
+
+        self.assertEqual(refreshed["cash"], (0, "observed"))
+        self.assertIn("orders", refreshed)
+        reader.open_buy_panel.assert_not_called()
+        reader.select_buy_weight.assert_not_called()
+        self.assertEqual([call[0] for call in reader.mock_calls if call[0] in {
+            "close_buy_panel", "open_orders_panel", "open_waiting_orders", "close_orders_panel",
+        }], ["close_buy_panel", "open_orders_panel", "open_waiting_orders", "close_orders_panel"])
+
+    def test_refresh_leaves_an_unrecognized_modal_alone(self):
+        reader = Mock()
+        reader.market_panel_visible.return_value = False
+        reader.products.return_value = []
+        reader.open_buy_panel.side_effect = ValueError("A dialog is already open")
+        reader.open_orders_panel.side_effect = ValueError("A dialog is already open")
+
+        self.assertEqual(DesktopReader.refresh_panels(reader, "zheshang"), {})
+        reader.close_buy_panel.assert_not_called()
+        reader.close_orders_panel.assert_not_called()
+
+    def test_transient_orders_error_rechecks_the_open_page_before_invoking_again(self):
+        reader = Mock()
+        reader.market_panel_visible.side_effect = [True, True, False]
+        reader.read.return_value = {"zheshang": {"cash_cny": 0, "component_times": {"cash_balance": "captured"}}}
+        reader.open_orders_panel.side_effect = TransientDesktopRead()
+        reader.products.side_effect = [[], [object()], [object()]]
+        reader.read_empty_orders.return_value = True
+
+        with patch("monitor.jd_desktop.UI_READ_ERRORS", (TransientDesktopRead,)), \
+                patch("monitor.jd_desktop.time.sleep") as sleep, \
+                self.assertLogs("monitor.jd_desktop", level="WARNING"):
+            refreshed = DesktopReader.refresh_panels(reader, "zheshang")
+
+        self.assertEqual(refreshed["cash"], (0, "captured"))
+        self.assertIn("orders", refreshed)
+        sleep.assert_called_once_with(1)
+        reader.open_orders_panel.assert_called_once_with("zheshang")
+        reader.close_orders_panel.assert_called_once_with("zheshang")
+
+    def test_exhausted_cash_retries_still_return_the_independently_read_orders(self):
+        reader = Mock()
+        reader.market_panel_visible.side_effect = TransientDesktopRead()
+        reader.products.side_effect = [[], [object()]]
+        reader.read_empty_orders.return_value = True
+
+        with patch("monitor.jd_desktop.UI_READ_ERRORS", (TransientDesktopRead,)), \
+                patch("monitor.jd_desktop.time.sleep") as sleep, \
+                self.assertLogs("monitor.jd_desktop", level="WARNING"):
+            refreshed = DesktopReader.refresh_panels(reader, "zheshang")
+
+        self.assertEqual(list(refreshed), ["orders"])
+        self.assertEqual(reader.market_panel_visible.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+        reader.open_orders_panel.assert_called_once_with("zheshang")
+
+    def test_refresh_leaves_an_open_orders_tab_when_return_cannot_be_verified(self):
+        reader = Mock()
+        reader.return_from_orders.side_effect = ValueError("A dialog is already open")
+        reader.products.return_value = [object()]
+        reader.read_empty_orders.return_value = True
+
+        self.assertIn("orders", DesktopReader.refresh_panels(reader, "zheshang"))
+        reader.open_orders_panel.assert_not_called()
+        reader.open_waiting_orders.assert_not_called()
+        reader.close_orders_panel.assert_not_called()
 
     def test_one_request_is_opened_once_and_only_for_an_enabled_bank(self):
         with self.assertRaises(ValueError):

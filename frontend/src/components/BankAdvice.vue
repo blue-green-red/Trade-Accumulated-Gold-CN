@@ -24,6 +24,7 @@ const states = {
   current: "有效 · 人工参考",
   review_required: "建议需核对",
   expired: "建议已到期",
+  superseded: "已由新分析替换",
   account_changed: "账户已变化 · 需重分析",
   data_unavailable: "账户数据待更新",
 };
@@ -46,6 +47,7 @@ const monitorStates = {
   pullback_lost: "已跌穿回踩区间 · 本轮放弃",
   market_closed: "休市暂停",
   expired: "已到期",
+  superseded: "已由新分析替换",
   account_changed: "账户或委托变化 · 已失效",
   data_unavailable: "等待新鲜报价或挂单明细",
   order_inactive: "目标挂单已结束或待更新",
@@ -148,9 +150,12 @@ const proposalState = (order) => {
   <article
     class="live-advice"
     :class="{
-      inactive: ['expired', 'account_changed', 'data_unavailable'].includes(
-        state,
-      ),
+      inactive: [
+        'expired',
+        'superseded',
+        'account_changed',
+        'data_unavailable',
+      ].includes(state),
       'needs-review': state === 'review_required',
     }"
   >
@@ -189,17 +194,29 @@ const proposalState = (order) => {
         </div>
         <div>
           <div class="l">建议价格条件</div>
-          <div class="v">
+          <div v-if="advice.entry_band" class="v">
+            {{ num(advice.entry_band.lower_buy_cny) }}–{{ num(advice.entry_band.upper_buy_cny) }} 元/克
+          </div>
+          <div v-else class="v">
             {{ symbol[advice.price_condition] || "价格条件待核对" }}
             {{
               advice.price_cny == null ? "" : num(advice.price_cny) + " 元/克"
             }}
           </div>
+          <div v-if="advice.entry_band" class="sub">
+            目标费后空间至少 {{ num(advice.entry_band.min_net_cny_per_gram) }} 元/克
+          </div>
         </div>
       </div>
       <div class="live-advice-time">
-        分析 {{ fmtTs(advice.created_at) }} · 到期
-        {{ fmtTs(advice.expires_at) }} · 北京时间
+        <template v-if="advice.trade_horizon_label">
+          交易周期 {{ advice.trade_horizon_label }} ·
+        </template>
+        分析 {{ fmtTs(advice.created_at) }} ·
+        <template v-if="advice.expires_at">
+          建议有效至 {{ fmtTs(advice.expires_at) }} · 北京时间
+        </template>
+        <template v-else>随行情和账户变化复评</template>
       </div>
       <div v-if="advice.input_strategy_review" class="live-quote">
         <strong>本轮复核背景</strong>
@@ -260,6 +277,23 @@ const proposalState = (order) => {
         :note="advice.presentation?.execution_note"
         :active="partState === 'current' && quoteFresh"
       />
+      <details v-if="advice.exit_comparison?.alternatives" class="live-quote">
+        <summary>持有与兑现的费后对比</summary>
+        <p class="sub">
+          以 {{ num(advice.exit_comparison.reference_sell_cny) }} 元/克兑现，
+          分别观察余仓涨至 {{ num(advice.exit_comparison.continuation_sell_cny) }}
+          和回落至 {{ num(advice.exit_comparison.giveback_sell_cny) }} 元/克时的净值变化。
+        </p>
+        <p v-for="(scenario, key) in advice.exit_comparison.alternatives" :key="key" class="sub">
+          {{ { hold: "继续持有", partial_sale: "部分兑现", full_exit: "全部退出" }[key] }}
+          · 余 {{ quantity(scenario.remaining_grams) }}
+          · 上涨 {{ signed(scenario.continuation_net_change_cny) }} 元
+          · 回吐 {{ signed(scenario.giveback_net_change_cny) }} 元
+        </p>
+        <p v-if="advice.exit_comparison.status === 'limited_by_sellable_grams'" class="sub">
+          部分出售方案受已确认可卖量限制。
+        </p>
+      </details>
       <section
         v-if="advice.presentation?.buy_sizing?.length"
         class="live-quote"
@@ -589,13 +623,19 @@ const proposalState = (order) => {
             元/克。
           </template>
           买价守住 {{ num(c.buy_review.recovery_price_cny) }} 元/克满
-          {{ c.buy_review.hold_minutes }} 分钟、且不超过
-          {{ num(c.buy_review.max_buy_price_cny) }} 元/克，再评估{{
+          {{ c.buy_review.hold_minutes }} 分钟<template v-if="c.condition === 'at_or_above'">、且不超过
+          {{ num(c.buy_review.max_buy_price_cny) }} 元/克</template>，再评估{{
             c.buy_review.grams == null
               ? "是否加仓及数量"
               : "是否买入 " + quantity(c.buy_review.grams)
           }}。跌穿区间下缘则放弃。
+          <template v-if="c.condition === 'at_or_below'">
+            超过原买价上限 {{ num(c.buy_review.max_buy_price_cny) }} 元/克时，守稳后按新报价重新估价。
+          </template>
           {{ c.buy_review.zone.basis }}
+        </div>
+        <div v-if="c.monitoring?.above_original_buy_cap" class="sub">
+          最新报价已超过原买价上限，按新报价复评。
         </div>
         <div v-else-if="c.buy_review && !c.checks?.length" class="sub">
           {{
@@ -620,7 +660,7 @@ const proposalState = (order) => {
           }}
           {{ fmtTs(c.monitoring.triggered_at) }}
         </div>
-        <div class="sub">
+        <div v-if="c.monitoring?.expires_at || advice.expires_at" class="sub">
           观察截止 {{ fmtTs(c.monitoring?.expires_at || advice.expires_at) }}
         </div>
       </div>

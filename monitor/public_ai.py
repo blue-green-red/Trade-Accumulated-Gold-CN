@@ -16,9 +16,11 @@ POSITION_BASIS = "黄金市值 /（黄金市值 + 为黄金投资预留的现金
 POLICY = {"risk": "high", "horizon": "数日至两周", "position_basis": POSITION_BASIS,
           "trade_risk_pct": 4.0, "drawdown_reference_pct": 20.0}
 
-PROMPT = """\n公众输出public_content仅用公共行情/资讯、public_reference，禁止引用私人账户、历史、账户事件及持仓/成本/余额/盈亏/挂单/标识。analysis写共用形势，驱动注明日期/来源。
-高风险、数日至两周；4%单次风险、20%回撤为参考，不保证损失。仓位=黄金市值/(黄金市值+黄金预留现金)。decision_basis共用解释仓位高低取舍、扣费与风险；所有公众价位从公共原值或本轮独立推导并列依据，public_reference.mapped_levels为可选换算参考，不是固定目标。不能为贴近私人旧价改写或凑值，“近似合理”不是公共来源；无法可靠量化则情景null并说明，不代表买入。复评可用人民币阈值、具名事件或带时区时点，不用“日线修复”；watch_conditions留空。
-recommendations覆盖0至100每10%的11档，只写动作、目标、差异，共用失效条件引用decision_basis。条件方案允许全空，共用说明原因及何时复评；不得为补字段强行买入或生成条件单。数量仅用仓位%，收益风险测算只用百分比，不写金额或克数（含每万元举例）；条件目标与即时目标分开。无有效公共京东价则入场情景null、条件单空，不以国际价代替元/克；休市不建议立即成交。"""
+PROMPT = """\n公众输出public_content
+- 仅用公共行情、资讯及public_reference。禁止引用私人账户、历史、账户事件或价位。共用行情写一次，驱动注明日期和来源。价位取公共原值或本轮独立推导并写依据，mapped_levels仅供换算参考。
+- jd_accumulation_quote是京东公开单一参考价。jd_reference_quote_status.state=paused表示处于常见停更时段，恢复时点仅供参考；unavailable表示本轮未取得有效公开参考价。公开报价状态不代表京东桌面银行买卖价状态。公众内容和研究摘要统一使用「京东公开参考价」。
+- 按数日至两周的高风险波段评估，单次风险4%、回撤20%为参考。仓位为黄金市值占黄金加预留现金的比例。11档只写动作、目标和差异，仓位与扣费得失只用百分比。即时与条件目标分开。
+- 无可靠情景填null。缺有效公共京东价时入场情景填null、条件单留空。休市不建议即时成交。不得为补字段强行买入或生成条件单。decision_basis统一说明仓位取舍、失效与复评，复评用人民币阈值、具名事件或带时区的时间。watch_conditions留空。"""
 
 
 class PublicModel(BaseModel):
@@ -113,6 +115,47 @@ def public_quote(value, at):
         return None
 
 
+_PUBLIC_QUOTE_LABEL = r"(?:京东)?(?:公共|公开|公众)(?:京东)?(?:积存金)?(?:实时)?(?:双边报价|双边价格|买卖报价|买卖价)"
+_QUOTE_ABSENCE = r"(?:暂时?|仍)?(?:缺失|不可用|未更新)"
+_PUBLIC_QUOTE_WORDING = re.compile(rf"{_PUBLIC_QUOTE_LABEL}(?P<missing>{_QUOTE_ABSENCE})?")
+_PUBLIC_CONTENT_QUOTE_WORDING = re.compile(
+    rf"{_PUBLIC_QUOTE_LABEL}(?P<missing>{_QUOTE_ABSENCE})?"
+    rf"|(?:京东(?:积存金)?)?(?:实时)?双边报价(?P<bare_missing>{_QUOTE_ABSENCE})")
+
+
+def normalize_quote_wording(value, context, *, public_content=False):
+    """Fix unsupported public feed labels without touching private bank advice."""
+    status = (context.get("jd_reference_quote_status") or {}).get("state")
+    try:
+        fresh = public_quote(context.get("jd_accumulation_quote"), stamp(context.get("snapshot_at"))) is not None
+    except (TypeError, ValueError):
+        fresh = False
+    pattern = _PUBLIC_CONTENT_QUOTE_WORDING if public_content else _PUBLIC_QUOTE_WORDING
+
+    def replace(match):
+        if not (match["missing"] or match.groupdict().get("bare_missing")):
+            return "公开参考价"
+        label = "参考价" if len(match[0]) < 8 else "公开参考价"
+        if fresh:
+            return label + "有效"
+        if status == "paused":
+            return label + "停更"
+        if status == "closed":
+            return "休市暂停取价"
+        return label + "暂缺"
+
+    def normalize(node):
+        if isinstance(node, str):
+            return pattern.sub(replace, node)
+        if isinstance(node, dict):
+            return {key: normalize(text) for key, text in node.items()}
+        if isinstance(node, list):
+            return [normalize(text) for text in node]
+        return node
+
+    return normalize(value)
+
+
 def mapped_levels(context):
     """Optional hypotheses from this public snapshot only; never inspect account levels."""
     def positive(value):
@@ -191,20 +234,23 @@ def privacy_ok(content, context):
     percentages = {float(m) for m in re.findall(r"(?<![0-9.])\d+(?:\.\d+)?(?=\s*[%％])", text)}
     per_gram_fields = {'at_breakout_level_net_cny_per_gram', 'at_earlier_sell_high_net_cny_per_gram',
                        'trigger_below_sampled_1h_low_cny_per_gram', 'weak_target_net_cny_per_gram', 'risk_exit_net_cny_per_gram',
-                       'net_cny_per_gram'}
+                       'net_cny_per_gram', 'min_net_cny_per_gram', 'net_drawdown_cny_per_gram',
+                       'estimated_net_pnl_cny_per_gram'}
     sensitive = {"average_cost_cny", "avg_cost", "cash_cny", "cash_balance_cny", "cash", "budget", "holding_pnl_cny",
                  "price", "price_cny", "buy_price_cny", "sell_price_cny", "loss_price_cny", "limit_price_cny", "limit_price",
                  "stop_price", "target_price", "risk_exit_cny", "stop_loss_cny", "take_profit_cny", "total_grams", "grams",
                  "gold_value_cny", "gross_assets_cny", "net_assets_cny", "risk_budget_cny", "gold_down_1pct_net_loss_cny",
                  "entry_price_cny", "target_price_cny", "boundary_price_cny", "input_grams", "budget_cny",
-                 "floor_cny", "weak_target_cny", "recovery_price_cny", "max_buy_price_cny", "retest_ceiling_cny",
+                 "floor_cny", "base_target_cny", "weak_target_cny", "recovery_price_cny", "max_buy_price_cny", "retest_ceiling_cny",
                  "new_buy_break_even_sell_cny", "lowest_buy_cny",
-                 "available_cash_cny", "reference_amount_cny", "reference_quote_cny", "input_participation_cash_cny"}
+                 "available_cash_cny", "reference_amount_cny", "reference_quote_cny", "input_participation_cash_cny",
+                 "estimated_cost_cny", "peak_sell_cny", "lower_buy_cny", "upper_buy_cny",
+                 "continuation_sell_cny", "giveback_sell_cny"}
     def private_numbers(value):
         if isinstance(value, dict):
             for k, v in value.items():
                 if k in ('reference_amounts_cny','up_delta_cny','down_delta_cny','buy_hold_delta_cny','price_only_delta_cny',
-                         'exit_cost_cny','entry_review_payoffs_at_input','new_buy_capacity_at_input'):
+                         'exit_cost_cny','entry_review_payoffs_at_input','new_buy_capacity_at_input','queried_bank_prices'):
                     for n in numbers(v):yield abs(n)
                 elif k == 'recent_bank_quotes' and isinstance(v, dict):
                     yield from numbers(v.get('break_even_buy_at_sampled_sell_high_cny'))
@@ -215,7 +261,7 @@ def privacy_ok(content, context):
                     for window in v.get('buy_price_windows_15m', []):
                         for field in ('low', 'high', 'last'):
                             yield from numbers(window.get(field))
-                    for window in v.get('earlier_sampled_ranges', []):
+                    for window in (*v.get('earlier_sampled_ranges', []), *(v.get('swing_windows') or {}).values()):
                         for field in ('buy_low_cny', 'buy_high_cny', 'sell_high_cny'):
                             yield from numbers(window.get(field))
                     for _, price in v.get('recent_samples', []):
@@ -246,7 +292,7 @@ def privacy_ok(content, context):
                                    for n in private_values_at_fields(private, per_gram_fields)):
             return False
         if percentages and any(abs(n) in percentages and abs(n) not in public_numbers
-                               for n in private_values_at_fields(private, {'net_return_pct'}) if n):
+                               for n in private_values_at_fields(private, {'net_return_pct', 'bank_buy_pct'}) if n):
             return False
         for key, account in private.get("accounts", {}).items():
             if str(key) in text or any(str(account.get(k, "")) in text for k in ("key", "revision") if len(str(account.get(k, ""))) >= 8):
@@ -473,7 +519,11 @@ def latest(conn, settings, analyst="codex", position=None, now=None):
         if not reason and not trading_session(now)["is_open"]:
             reason = "market_closed"
         if not reason and not current:
-            reason = "quote_unavailable"
+            from .execution import public_reference_resume_at
+            last_quote = snap.get("jd_last_quote") or snap.get("execution_quote") or {}
+            reason = ("quote_paused" if last_quote.get("source") == "jd_latest_price_api"
+                      and public_reference_resume_at(now, last_quote.get("quote_at"))
+                      else "quote_unavailable")
         if not reason and quote and abs(current["price_cny"] / quote["price_cny"] - 1) * 100 >= MOVE_PCT - 1e-9:
             reason = "price_changed"
         if not reason and review_due(content, current, now):

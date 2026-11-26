@@ -59,7 +59,8 @@ def dispatch(store, notifier, events, now=None, mode="risk_six_account"):
                 expiry=min(expiry,datetime.fromisoformat(event['entry_expires_at']))
             if event.get('live_advice_id'):
                 row=store.conn.execute('SELECT expires_at FROM jd_live_advice WHERE id=?',(event['live_advice_id'],)).fetchone()
-                if row: expiry=min(expiry, datetime.fromisoformat(row[0]))
+                if row and row[0] is not None:
+                    expiry=min(expiry, datetime.fromisoformat(row[0]))
             store.conn.execute('INSERT OR IGNORE INTO notification_outbox(event_key,created_at,expires_at,event_json,next_attempt_at,updated_at) VALUES(?,?,?,?,?,?)',
                                (event['key'],stamp,expiry.isoformat(),json.dumps(event,ensure_ascii=False),stamp,stamp))
     due=[]

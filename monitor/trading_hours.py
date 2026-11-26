@@ -5,6 +5,18 @@ from zoneinfo import ZoneInfo
 BJ = ZoneInfo('Asia/Shanghai')
 
 
+def weekday_shift(value, days):
+    """Same Beijing clock on an earlier or later weekday."""
+    value = value.astimezone(BJ)
+    direction = 1 if days >= 0 else -1
+    step = timedelta(days=direction)
+    for _ in range(abs(days)):
+        value += step
+        while value.weekday() >= 5:
+            value += step
+    return value
+
+
 def trading_session(now=None):
     now = (now or datetime.now(BJ)).astimezone(BJ)
     monday = datetime.combine((now-timedelta(days=now.weekday())).date(), time(9), BJ)

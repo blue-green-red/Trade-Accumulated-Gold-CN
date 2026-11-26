@@ -5,7 +5,9 @@ PAPER_PARTICIPATION = "participation_review是纸上对照：1%/5%净资产（�
 
 SIZE_COMPARISON = '账户按净资产、现仓与机会选择目标规模，推算金额并核对确认现金、整仓风险；旧金额或凑整仓位不作默认。reason以同一E/T/R比较0、更小及更大追加，分开现仓贡献与新增扣费收益/损失，点明多买这部分的额外得失及支持其规模的事实；目标仓位和预算可承受不能代替买入优势。未来24小时有重要事件，比较一次参与、部分参与、公布后再定，明确首选、为何不选另两项及切换条件；允许提前布局，不默认等待或分批。规模明显变化对照previous_advice解释新事实或观点重估、旧规模为何不再合适及整仓损失增减；旧建议非成交或上限。选0给最强参与理由与具体反证；缺确认或小额不提高胜率不足以单独否决。遵循本户数量限制，预算不必用满，无固定仓位或每轮交易要求。'
 
-PROMPT = """\n成本与波段比较（模拟、真实及公众内容共用）：每克卖出净回款N(P)=P*(1-f)-s，f为卖费、s为每克价差。新买入看N(T)/E-1；持有相对现卖看N(T)/N(P)-1，不能只在持有路径扣费。卖后无费买回同克数须≤N(P)；分批按金额计费，不按笔数倍增。
+SALE_MATH = "每克卖出净回款N(P)=P*(1-f)-s，f为卖费、s为每克价差。新买入看N(T)/E-1；持有相对现卖看N(T)/N(P)-1，不能只在持有路径扣费。卖后无费买回同克数须≤N(P)；分批按金额计费，不按笔数倍增。"
+
+PROMPT = "\n成本与波段比较（模拟、真实及公众内容共用）：" + SALE_MATH + """
 比较一次参与、分批、等待在先涨、再跌和失效时的扣费净值，计累计投入、均价及整仓损失。未知概率不编造，盈亏比≤1、预算富余、未收复均线均非单独决策依据。
 账户按participation_preference选择：wait在证据分歧时偏等待，balanced均衡比较，participate在获利假设有事实支持、整仓损失可控且无足以否定该规模参与的具体反证时优先有限参与；已有小仓不自动完成参与目标。反证须对应交易假设、期限和规模；弱日线、鹰派背景或未确认利好不单独等同假设失效，多项证据可联合支持等待。明确不利预期、假设失效、执行缺口或风控限制仍可选0，不伪造机会。
 """ + SIZE_COMPARISON + "\n" + PAPER_PARTICIPATION + """
@@ -13,15 +15,7 @@ PROMPT = """\n成本与波段比较（模拟、真实及公众内容共用）：
 T/R用同一假设和期限，不按动作倒推。分别比较区间震荡、突破延伸和失守的费后得失；近期高点是观察关口。用本轮多周期结构或波动说明延伸空间、各路径的切换条件；证据不足可只给复评条件，不编价。R区分假设失效与自选限损，说明整仓影响。
 stop_price/target_price是生效保护，position_comparison仅算现仓净额，均非新交易默认价。沿用或改价给当轮依据，旧边界已触须重审假设；采样首末/极值不单独支持缩短波段目标或扩大退出幅度。不强制买入、改价或持有到目标，目标非涨幅上限。"""
 
-LIVE_PROMPT = PROMPT.replace('模拟、真实及公众内容共用', '真实账户及公众内容共用').replace(
-    '优先有限参与；已有小仓不自动完成参与目标', '按机会和整仓风险定规模，可建议大额加仓或满仓').replace(
-    PAPER_PARTICIPATION, 'participation_review为等待期纸上复盘，参考观察时长与扣费收益率，仅在影响当轮取舍时引用。小额改变绝对得失，胜率仍取决于机会。').replace(
-    SIZE_COMPARISON,
-    '先看扣费机会。参与时按净资产和现仓定成交后目标仓位，换算本批克数。上限参考为扣挂单现金÷买价、扣现仓退出损失后的风险预算÷每克扣费退出损失。'
-    '比较更小或更大规模的额外得失，起购量、旧数量和倍数不作目标。选0说明最强参与理由及具体反证。'
-    '未来24小时有重要事件，比较一次参与、部分参与、公布后再定，给首选及切换条件。'
-    '规模明显变化说明新依据及整仓风险增减；后批独立复评。预算无需用满。').replace(
-    '参与条件及规模或放弃理由', '参与条件或放弃理由，观察可到价再定量')
+LIVE_PROMPT = "\n费后口径\n" + SALE_MATH
 
 
 def number(value):
@@ -52,6 +46,22 @@ def bank_review_unit_payoff(entry, zone, fee, *, current_sell=None, holding=None
     holding = number(holding)
     if holding_now is not None and holding is not None:
         result['hold_only_at_exit_delta_cny'] = holding * (exit_net - holding_now['net_sell_price_cny'])
+    return result
+
+
+def immediate_buy_unit_payoff(entry, case, fee, *, current_sell=None, holding=None):
+    """Use the modeled base case for entry when present, retaining the weak case."""
+    result = bank_review_unit_payoff(entry, case, fee, current_sell=current_sell, holding=holding)
+    if result is None:
+        return None
+    if case.get('base_target_cny') is None:
+        result['decision_target_net_cny_per_gram'] = result['weak_target_net_cny_per_gram']
+        return result
+    base, weak, stop = (number(case.get(key)) for key in ('base_target_cny', 'weak_target_cny', 'risk_exit_cny'))
+    if base is None or not stop < weak <= base:
+        return None
+    target = cost_reference(base, fee)
+    result['decision_target_net_cny_per_gram'] = target['net_sell_price_cny'] - number(entry)
     return result
 
 

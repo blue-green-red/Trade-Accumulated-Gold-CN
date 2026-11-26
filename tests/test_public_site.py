@@ -97,6 +97,22 @@ class PublicSiteTests(unittest.TestCase):
             for query in ({'view':['accounts']},{'range':['7d']},{'view':['quote','history']},{'view':['history'],'bank':['zheshang']}):
                 with self.assertRaises(ValueError):cached_market(settings,query)
 
+    def test_public_market_shows_previous_quote_during_observed_pause(self):
+        with site() as (store, settings, url):
+            at = datetime.fromisoformat('2026-11-25T09:06:00+08:00')
+            previous = '2026-11-25T02:00:00+08:00'
+            snapshot = store.get_state('web_snapshot')
+            snapshot['jd_last_quote'].update(quote_at=previous, fetched_at=previous)
+            snapshot['execution_quote'] = None
+            store.set_state('web_snapshot', snapshot)
+            quote = quote_data(store.conn, at)['quote']
+            self.assertEqual(quote['status'], 'paused')
+            self.assertEqual(quote['quoted_at'], previous)
+            self.assertEqual(quote['price_cny'], 850)
+            self.assertIsNone(quote['valid_until'])
+            after = datetime.fromisoformat(quote['resume_at'])
+            self.assertEqual(quote_data(store.conn, after)['quote']['status'], 'stale')
+
     def test_only_public_shell_assets_and_exact_public_apis_are_anonymous(self):
         with site() as (store,settings,url):
             host=url.removeprefix('http://')

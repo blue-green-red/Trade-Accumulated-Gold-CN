@@ -107,6 +107,15 @@ class EntryValidationTests(unittest.TestCase):
         self.f.saved(self.f.value(suggested_orders=[buy]))
         self.assertEqual(self.f.latest()['checks'],[])
 
+    def test_after_fee_loss_blocks_matching_buy_only(self):
+        candidate=review(entry_price_cny=840,target_price_cny=843)
+        value=self.save(candidate,[self.candidate_draft(candidate),self.f.proposal()])
+        checked=value['limit_buy_reviews'][0]
+        self.assertLess(checked['metrics']['net_upside_pct'],0)
+        self.assertIn('低位候选的目标扣除本行卖费后无收益空间',checked['checks'])
+        safe=notification_parts(value)
+        self.assertEqual([order['kind'] for order in safe['suggested_orders']],['limit_sell'])
+
     def test_recommended_risk_terms_notify_but_rewording_and_rolling_deadline_do_not(self):
         from monitor.jd_live_advice import notification_events
         r=review();v=self.f.saved(self.f.value(limit_buy_reviews=[r],suggested_orders=[self.candidate_draft(r)]))

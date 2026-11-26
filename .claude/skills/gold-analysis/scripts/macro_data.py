@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -35,7 +36,12 @@ TIER2_PATTERNS = [r"FOMC Minutes", r"Industrial Production MoM", r"Beige Book", 
 
 def _get_json(url: str, data: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None, timeout: float = 15):
     req = urllib.request.Request(url, data=data, headers=headers or TV_HEADERS)
-    return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode())
+    open_url = urllib.request.urlopen
+    if proxy := os.environ.get('GOLD_MACRO_HTTP_PROXY', '').strip():
+        handler = urllib.request.ProxyHandler({'http': proxy, 'https': proxy})
+        open_url = urllib.request.build_opener(handler).open
+    with open_url(req, timeout=timeout) as response:
+        return json.load(response)
 
 
 def event_tier(event: Dict[str, Any]) -> int:

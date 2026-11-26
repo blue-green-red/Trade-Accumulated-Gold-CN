@@ -21,6 +21,10 @@ const quote = ref(null),
   chartError = ref(false),
   loading = ref(false),
   range = ref("7d");
+const referencePaused = computed(() => {
+  const q = quote.value?.quote;
+  return q?.status === "paused" && clock.value < Date.parse(q.resume_at);
+});
 const quoteState = computed(() => {
   if (!quote.value) return "等待报价";
   if (error.value) return "更新暂失败 · 上次报价";
@@ -31,6 +35,7 @@ const quoteState = computed(() => {
   )
     return "当前休市";
   const q = quote.value.quote;
+  if (referencePaused.value) return "常见停更时段 · 历史参考价";
   if (!q.valid_until || clock.value >= Date.parse(q.valid_until))
     return q.price_cny == null ? "报价待更新" : "历史参考价";
   return q.status === "cached" ? "近期有效报价" : "报价已更新";
@@ -95,6 +100,9 @@ usePage(load);
         {{ fmt(quote?.quote.price_cny) }}<span>元 / 克</span>
       </div>
       <div class="muted">报价时间 {{ time(quote?.quote.quoted_at) }}</div>
+      <div v-if="referencePaused && !error" class="muted">
+        通常恢复时间 {{ time(quote.quote.resume_at) }}（北京时间）
+      </div>
       <p class="price-note">京东通用参考报价，产品价格与费用以交易页面为准。</p>
       <div class="market-metrics">
         <div>

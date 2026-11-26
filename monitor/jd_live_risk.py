@@ -198,7 +198,10 @@ def buy_sizing(advice):
         quote = number(advice.get('input_buy_quote_cny')) or 0
         entry = reference if advice.get('price_condition') == 'at_or_below' else max(reference, quote)
         if entry:
-            exit_price = number(path.get('boundary_price_cny')) if not path.get('checks') else None
+            case = advice.get('immediate_buy_case') or {}
+            exit_price = number(case.get('risk_exit_cny'))
+            if exit_price is None and not path.get('checks'):
+                exit_price = number(path.get('boundary_price_cny'))
             result.append({'kind': 'immediate', **buy_size_metrics(advice, entry, grams, target=target, exit_price=exit_price,
                 committed=committed(planned_grams, planned_cost))})
             if not blocking_checks(advice):

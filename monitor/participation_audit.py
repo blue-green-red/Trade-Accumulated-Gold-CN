@@ -132,11 +132,8 @@ def actions(context,result):
 
 
 def horizon_at(start,days):
-    value=instant(start).astimezone(BJ)
-    for _ in range(days):
-        value+=timedelta(days=1)
-        while value.weekday()>=5:value+=timedelta(days=1)
-    return value
+    from .trading_hours import weekday_shift
+    return weekday_shift(instant(start),days)
 
 
 def quote_series(db):

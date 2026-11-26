@@ -8,6 +8,7 @@ import threading
 import time
 from email.utils import parsedate_to_datetime
 
+from .execution import public_reference_resume_at
 from .public_ai import public_quote, stamp
 from .trading_hours import trading_session
 from .config import BJ
@@ -41,8 +42,10 @@ def quote_data(conn, now):
     except (ValueError, TypeError):
         quoted_at = None
     cached = bool(value.get('cache_reused'))
+    resume_at = (public_reference_resume_at(now, quoted_at)
+                 if session['is_open'] and price is not None and not fresh else None)
     status = ('closed' if not session['is_open'] else 'cached' if fresh and cached else 'fresh' if fresh
-              else 'stale' if price is not None else 'unavailable')
+              else 'paused' if resume_at else 'stale' if price is not None else 'unavailable')
     try:
         snapshot_at = snap.get('ts')
         age = (now - stamp(snapshot_at)).total_seconds()
@@ -64,6 +67,7 @@ def quote_data(conn, now):
     return {'schema_version': 1,
             'quote': {'price_cny': price, 'quoted_at': quoted_at, 'status': status,
                       'source': '京东积存金通用参考报价',
+                      'resume_at': resume_at,
                       'valid_until': (min(stamp(value[k]) for k in ('quote_at', 'fetched_at')) + timedelta(seconds=120)).isoformat() if fresh else None},
             'session': {k: session[k] for k in ('is_open', 'status', 'next_open', 'close_at', 'rule')},
             'international': {'price_usd_oz': international_price,

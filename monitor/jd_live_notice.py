@@ -3,6 +3,7 @@ import re
 from .config import BJ
 from .jd_live_conditions import stamp
 from .jd_live_entry import same_order
+from .jd_live_horizon import trade_horizon_label
 from .jd_live_notice_rules import LABELS
 from .trade_costs import number
 from .jd_live_presentation import brief,basis
@@ -109,6 +110,9 @@ def body(account,current,value,notice_reasons=(),proposal_withdrawn=False):
         price=f"{value['price_cny']:g}元/克" if value.get('price_cny') is not None else ''
         note='（参考价，不是触发条件）' if value['price_condition']=='reference' else ''
         line='这次怎么做：'+{'buy':'买入','sell':'卖出'}[action]+' '+quantity+'\n'+condition+price+note
+        if action=='buy' and (band:=value.get('entry_band')):
+            line=(f'这次怎么做：买入 {quantity}\n买价 {band["lower_buy_cny"]:g}–{band["upper_buy_cny"]:g} 元/克'
+                  f'，目标扣卖费后至少保留 {band["min_net_cny_per_gram"]:g} 元/克。')
         grams=number(value.get('grams'));entry=number(value.get('price_cny'))
         if action=='buy' and grams is not None and entry is not None:
             line+=f'\n按上述价格估算，需{grams*entry:,.0f}元。'
@@ -172,8 +176,12 @@ def body(account,current,value,notice_reasons=(),proposal_withdrawn=False):
     tracking=(current.get('execution_progress') or {}).get('status')
     progress={'pending':'发现对应或相近挂单，仍待成交','partially_filled':'对应或相近条件单已有部分成交','filled':'对应或相近条件单已成交'}.get(tracking)
     lines.append('委托查询：'+order_note+('；'+progress if progress else '')+'。')
-    lines.append(f"时间与有效性：\n分析时间{time_text(current.get('created_at'))}\n"
-                 f"建议有效至{time_text(current.get('expires_at'))}\n"
+    horizon = trade_horizon_label(current.get('trade_horizon'))
+    horizon_line = f"交易周期 {horizon}\n" if horizon else ''
+    deadline_line = (f"建议有效至{time_text(current['expires_at'])}" if current.get('expires_at')
+                     else '建议随行情和账户变化复评')
+    lines.append(f"时间与有效性：\n分析时间{time_text(current.get('created_at'))}\n{horizon_line}"
+                 f"{deadline_line}\n"
                  f"账户更新{time_text(account.get('fetched_at'))}\n"
                  f"报价更新{time_text((account.get('quote') or {}).get('quoted_at'))}\n建议 #{current['id']}（以上均为北京时间）")
     lines.append('真实账户建议，需本人手动确认；程序未自动下单。')

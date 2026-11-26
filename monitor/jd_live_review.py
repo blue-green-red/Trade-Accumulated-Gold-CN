@@ -30,6 +30,14 @@ def request_reviews(store,now=None,after_sync=False,settings=None):
             if not account['connected']:continue
             advice=next((v for v in account['advice'] if v['analyst']==model),None)
             data={'bank':bank,'snapshot_revision':account['revision']}
+            for tranche in account.get('tracked_tranches', []):
+                if tranche['exit_boundary_reached']:
+                    enqueue(store.conn,model,f'真实账户新增批次触及退出参考：{PRODUCTS[bank][1]}',0,
+                            event_id=f'live-tranche-exit:{model}:{bank}:{tranche["observed_at"]}',
+                            payload={**data,'tranche_observed_at':tranche['observed_at'],
+                                     'risk_exit_cny':tranche['risk_exit_cny'],
+                                     'remaining_min_grams':tranche['remaining_min_grams'],
+                                     'remaining_max_grams':tranche['remaining_max_grams']})
             if not advice or advice.get('snapshot_revision')!=account['revision']:
                 old=(advice or {}).get('input_state') or {}
                 changes=[k for k in ('total_grams','cash_cny','pending_order_count','recent_trade') if k in old and old[k]!=account.get(k)]
@@ -60,8 +68,13 @@ def request_reviews(store,now=None,after_sync=False,settings=None):
                     from .jd_live_expiry import request_expiry_review
                     request_expiry_review(store,account,advice,now)
                     if advice.get('retest_reprice_needed'):
-                        enqueue(store.conn,model,f'真实账户回踩买价已涨出区间，按新报价复评：{PRODUCTS[bank][1]}',0,
+                        reason='买价已超授权上限' if advice.get('entry_band') else '回踩买价已涨出区间'
+                        enqueue(store.conn,model,f'真实账户{reason}，按新报价复评：{PRODUCTS[bank][1]}',0,
                                 event_id=f'live-retest-reprice:{model}:{bank}:{advice["id"]}',
+                                payload={**data,'advice_id':advice['id']})
+                    elif advice.get('entry_guard_status') in ('below_band', 'band_invalidated', 'exit_boundary'):
+                        enqueue(store.conn,model,f'真实账户买入区间失效，复核入场假设：{PRODUCTS[bank][1]}',0,
+                                event_id=f'live-entry-band-lost:{model}:{bank}:{advice["id"]}',
                                 payload={**data,'advice_id':advice['id']})
                 if ready and not (advice.get('input_strategy_review') or {}).get('revalidate_unchanged_plan'):
                     from .jd_live_feedback import strategy_review

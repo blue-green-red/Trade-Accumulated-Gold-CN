@@ -61,8 +61,9 @@ def queued_exit_protection(conn, model, event_ids, now):
         if not latest or latest[0] != data.get('advice_id'):
             continue
         quoted_at = stamp(data.get('quoted_at'))
-        created, expires = stamp(latest[3]), stamp(latest[4])
-        if not quoted_at or not created or not expires or not created <= quoted_at < expires:
+        from .jd_live_conditions import advice_window_open
+        created = stamp(latest[3])
+        if not quoted_at or not created or quoted_at < created or not advice_window_open(latest[4], quoted_at):
             continue
         advice = json.loads(latest[2])
         path = advice.get('position_path') or {}
