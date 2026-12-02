@@ -601,11 +601,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 256:
                     raise ValueError("请求无效")
                 data = json.loads(self.rfile.read(length))
-                if not isinstance(data, dict) or set(data) != {"bank", "action"}:
+                from .jd_order_types import ORDER_KINDS
+
+                extensions = {f"{operation}_{kind}": fields for operation, fields in (
+                    ("prepare", {"advice_id", "order_index"}), ("confirm", {"draft_id"})) for kind in ORDER_KINDS}
+                if (not isinstance(data, dict) or not isinstance(data.get("action"), str)
+                        or set(data) != {"bank", "action"} | extensions.get(data["action"], set())):
                     raise ValueError("请求无效")
                 from .jd_desktop import request_review
                 with closing(sqlite3.connect(str(self.settings.db_path), timeout=5)) as conn:
-                    result = request_review(conn, data["bank"], data["action"])
+                    result = request_review(conn, **data)
                 self._send(202, json.dumps(result).encode(), "application/json")
             except (ValueError, RuntimeError) as exc:
                 self._send(409 if isinstance(exc, RuntimeError) else 400,

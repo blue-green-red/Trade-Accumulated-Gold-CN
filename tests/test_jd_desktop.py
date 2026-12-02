@@ -23,6 +23,25 @@ class TransientDesktopRead(Exception):
 
 
 class DesktopSnapshotTests(unittest.TestCase):
+    def test_order_tab_uses_navigation_before_the_identically_named_monitor_type(self):
+        reader = Mock()
+        page = object()
+        reader.products.return_value = [("zheshang", page)]
+        reader.dialogs.return_value = []
+        tab = Mock(CurrentIsOffscreen=False, CurrentName="止盈止损")
+        selected = Mock(CurrentIsOffscreen=False, CurrentName="止盈止损")
+        parent = Mock(CurrentIsEnabled=True, CurrentIsOffscreen=False)
+        reader.elements.return_value = [tab, selected]
+        reader.labels.side_effect = lambda scope: (
+            ["限价买入", "限价卖出", "止盈止损", "等待中", "监测类型", "止盈止损"]
+            if scope is page else ["止盈止损"])
+        reader.client.RawViewWalker.GetParentElement.return_value = parent
+
+        self.assertIs(DesktopReader.order_tab(reader, "zheshang", "止盈止损"), parent)
+        reader.client.RawViewWalker.GetParentElement.assert_called_once_with(tab)
+        parent.CurrentIsEnabled = False
+        self.assertIsNone(DesktopReader.order_tab(reader, "zheshang", "止盈止损"))
+
     def test_minimized_window_is_restored_before_reading_the_fresh_product_tree(self):
         window = SimpleNamespace(CurrentNativeWindowHandle=100)
         refreshed_window = object()
@@ -189,13 +208,34 @@ class DesktopSnapshotTests(unittest.TestCase):
                     ["持仓克重", "3", "浙商实时金价(元/克)", "780"], "zheshang", now)}
                 reader.read.side_effect = [{}, {}, {}, result]
                 reader.refresh_panels.return_value = {"cash": (0, now), "orders": now}
+                reader.read_sellable_grams.return_value = Decimal("2.5")
                 with patch("monitor.jd_desktop.time.sleep"):
                     self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "completed")
                 self.assertEqual([call[0] for call in reader.mock_calls],
-                                 ["read", "read", "read", "refresh_panels", "read"])
+                                 ["read", "read", "read", "refresh_panels", "read", "read_sellable_grams"])
                 account = accounts(store.conn, include_advice=False)[0]
                 self.assertEqual(account["quote"]["status"], "fresh")
                 self.assertTrue(account["pending_orders"]["complete"])
+                self.assertEqual(account["sellable_grams"], 2.5)
+            finally:
+                store.conn.close()
+
+    def test_refresh_marks_missing_supplemental_data_partial_without_losing_quote(self):
+        with TemporaryDirectory() as root:
+            store = Store(Path(root) / "monitor.db")
+            try:
+                ensure_schema(store.conn)
+                set_enabled_banks(store.conn, ["zheshang"])
+                reader = Mock()
+                reader.read.side_effect = lambda banks, at: {
+                    "zheshang": parse_product(["持仓克重", "0", "浙商实时金价(元/克)", "765"], "zheshang", at),
+                }
+                reader.refresh_panels.return_value = {}
+                self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "partial")
+                account = accounts(store.conn, include_advice=False)[0]
+                self.assertEqual(account["quote"]["status"], "fresh")
+                self.assertIsNone(account.get("cash_cny"))
+                self.assertIsNone(account.get("pending_orders"))
             finally:
                 store.conn.close()
 
@@ -211,6 +251,160 @@ class DesktopSnapshotTests(unittest.TestCase):
 
 
 class DesktopReviewTests(unittest.TestCase):
+    def test_limit_sell_plan_checks_current_price_and_reserved_quantity(self):
+        from monitor.jd_desktop_limit_buy import LimitBuyError, current_plan
+
+        now = datetime.now(timezone.utc)
+        order = {"kind": "limit_sell", "price_cny": 780, "grams": 2,
+                 "expires_at": (now + timedelta(days=1)).isoformat()}
+        account = {"bank": "zheshang", "source": "desktop", "connected": True, "fetched_at": now.isoformat(),
+                   "sellable_grams": 2, "total_grams": 3,
+                   "quote": {"status": "fresh", "sell_price_cny": 765},
+                   "pending_orders": {"status": "fresh", "complete": True, "records": []},
+                   "advice": [{"id": 83, "validation_version": 1, "lifecycle_status": "current",
+                               "suggested_orders": [order]}]}
+        module = "monitor.jd_desktop_limit_buy"
+        with patch(module + ".accounts", return_value=[account]), patch(module + ".review_context_current", return_value=True), \
+                patch(module + ".trading_session", return_value={"is_open": True}):
+            plan = current_plan(self.conn, "zheshang", 83, 0, now, kind="limit_sell")
+            self.assertEqual((plan["kind"], plan["price"], plan["grams"]), ("limit_sell", "780.00", "2"))
+            account["pending_orders"]["records"] = [
+                {"kind": "limit_sell", "action": "sell", "price_cny": 790, "grams": 1.5,
+                 "status": "pending", "filled_grams": 0},
+            ]
+            with self.assertRaisesRegex(LimitBuyError, "卖单占用"):
+                current_plan(self.conn, "zheshang", 83, 0, now, kind="limit_sell")
+            account["pending_orders"]["records"] = []
+            account["quote"]["sell_price_cny"] = 780
+            with self.assertRaisesRegex(LimitBuyError, "已达到"):
+                current_plan(self.conn, "zheshang", 83, 0, now, kind="limit_sell")
+
+    def test_limit_sell_confirmation_never_accepts_a_buy_draft(self):
+        plan = {"kind": "limit_sell", "price": "780.00", "grams": "1",
+                "deadline": "2026-11-27T23:59:59+08:00"}
+        reader = Mock()
+        module = "monitor.jd_desktop_limit_buy"
+        with patch(module + ".current_plan", return_value=plan), patch(module + ".prepare") as prepare:
+            request = request_review(self.conn, "zheshang", "prepare_limit_sell", advice_id=83, order_index=0)
+            self.assertTrue(process_review(self.conn, reader))
+            prepare.assert_called_once_with(reader, "zheshang", plan)
+            with self.assertRaisesRegex(ValueError, "草稿"):
+                request_review(self.conn, "zheshang", "confirm_limit_buy", draft_id=request["id"])
+            request_review(self.conn, "zheshang", "confirm_limit_sell", draft_id=request["id"])
+            result = {"order_submitted": True, "returned_home": True}
+            with patch(module + ".confirm", return_value=result) as confirm:
+                self.assertTrue(process_review(self.conn, reader))
+                self.assertEqual(confirm.call_args.args[:3], (reader, "zheshang", plan))
+            self.assertTrue(review_state(self.conn)["returned_home"])
+
+    def test_limit_sell_returns_home_with_or_without_a_pin_prompt(self):
+        from monitor.jd_desktop_limit_buy import confirm
+
+        panel, submit, final = object(), object(), object()
+        module = "monitor.jd_desktop_limit_buy"
+        for needs_pin in (False, True):
+            with self.subTest(needs_pin=needs_pin):
+                reader, claim = Mock(), Mock()
+                outcome = ("payment", None) if needs_pin else ("submitted", panel)
+                with patch(module + ".verify_form"), patch(module + ".retry_enabled", return_value=True), \
+                        patch(module + ".appointment_button", return_value=submit) as locate, \
+                        patch(module + ".confirmation_button", return_value=final), \
+                        patch(module + ".confirmation_outcome", return_value=outcome), \
+                        patch(module + ".enter_payment_pin", return_value=True) as payment, \
+                        patch(module + ".submitted_order_panel", return_value=panel) as submitted, \
+                        patch(module + ".return_after_submission", return_value=True) as navigate:
+                    plan = {"kind": "limit_sell"}
+                    result = confirm(reader, "zheshang", plan, claim)
+                self.assertEqual(locate.call_args.args[-1], "limit_sell")
+                claim.assert_called_once()
+                self.assertEqual([call.args for call in reader.invoke.call_args_list], [(submit,), (final,)])
+                if needs_pin:
+                    payment.assert_called_once_with(reader, "zheshang")
+                    submitted.assert_called_once_with(reader, "zheshang", plan)
+                else:
+                    payment.assert_not_called()
+                    submitted.assert_not_called()
+                navigate.assert_called_once_with(reader, "zheshang", panel)
+                self.assertEqual(result, {"payment_pin_entered": needs_pin, "order_submitted": True, "returned_home": True})
+
+    def test_limit_buy_confirmation_checks_terms_from_jd_dialog(self):
+        from monitor.jd_desktop_limit_buy import confirmation_button
+
+        reader = Mock()
+        dialog = Mock(CurrentClassName="jdtm-popup buy-box")
+        button = object()
+        page = object()
+        reader.products.return_value = [("zheshang", page)]
+        reader.dialogs.return_value = [dialog]
+        terms = ["限价买入确认", "764.50 元/克", "152,900.00 元", "200.0000 克",
+                 "26年11月27日 23:59:59", "自动重试", "已开启"]
+        reader.labels.side_effect = lambda scope: terms if scope is dialog else [*terms, "1克", "元/克"]
+        plan = {"price": "764.50", "grams": "200", "deadline": "2026-11-27T23:59:59+08:00"}
+        with patch("monitor.jd_desktop_limit_buy.invoker", return_value=button) as invite:
+            self.assertIs(confirmation_button(reader, "zheshang", plan), button)
+            invite.assert_called_once_with(reader, dialog, "确认下单")
+            terms[3] = "20.0000 克"
+            self.assertIsNone(confirmation_button(reader, "zheshang", plan))
+            invite.assert_called_once()
+
+    def test_limit_order_waits_for_dialog_before_claiming_submission(self):
+        from monitor.jd_desktop_limit_buy import confirm
+
+        reader = Mock()
+        steps = []
+        reader.invoke.side_effect = steps.append
+        draft, final = object(), object()
+        module = "monitor.jd_desktop_limit_buy"
+        with (
+            patch(module + ".verify_form"), patch(module + ".retry_enabled", return_value=True),
+            patch(module + ".appointment_button", return_value=draft),
+            patch(module + ".confirmation_button", side_effect=[None, final]),
+            patch(module + ".confirmation_outcome", return_value=("submitted", object())),
+            patch(module + ".return_after_submission", return_value=True), patch("monitor.jd_desktop.time.sleep"),
+        ):
+            result = confirm(reader, "zheshang", {"kind": "limit_buy"}, lambda: steps.append("claim"))
+        self.assertEqual(steps, [draft, "claim", final])
+        self.assertTrue(result["order_submitted"])
+
+    def test_unverified_confirmation_never_claims_or_submits(self):
+        from monitor.jd_desktop_limit_buy import LimitBuyError, confirm
+
+        reader, claim = Mock(), Mock()
+        draft = object()
+        module = "monitor.jd_desktop_limit_buy"
+        with (
+            patch(module + ".verify_form"), patch(module + ".retry_enabled", return_value=True),
+            patch(module + ".appointment_button", return_value=draft),
+            patch(module + ".confirmation_button", return_value=None),
+            patch("monitor.jd_desktop.wait_for", side_effect=lambda read, ready, **kwargs: read()),
+            patch(module + ".discard_confirmation") as discard,
+        ):
+            with self.assertRaises(LimitBuyError):
+                confirm(reader, "zheshang", {"kind": "limit_buy"}, claim)
+        claim.assert_not_called()
+        reader.invoke.assert_called_once_with(draft)
+        discard.assert_called_once_with(reader, "zheshang", {"kind": "limit_buy"})
+
+    def test_reservation_uses_verified_button_class_and_exact_label_on_each_side(self):
+        from monitor.jd_desktop_limit_buy import appointment_button
+
+        for kind, base, label in (("limit_buy", "buy-button-base", "预约买入"),
+                                  ("limit_sell", "sell-button-base", "预约卖出")):
+            with self.subTest(kind=kind):
+                page = object()
+                button = SimpleNamespace(CurrentClassName=base)
+                disabled = SimpleNamespace(CurrentClassName=f"{base} {base}-disabled")
+                other = SimpleNamespace(CurrentClassName=base)
+                reader = Mock()
+                reader.labels.side_effect = lambda element: [label] if element is not other else ["其他操作"]
+                reader.visible_controls.return_value = [other, disabled, button]
+                self.assertIs(appointment_button(reader, page, kind), button)
+                reader.visible_controls.assert_called_once_with(page, base)
+                reader.visible_controls.return_value = [other, disabled]
+                self.assertIsNone(appointment_button(reader, page, kind))
+                reader.visible_controls.return_value = [button, button]
+                self.assertIsNone(appointment_button(reader, page, kind))
+
     def setUp(self):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -252,7 +446,7 @@ class DesktopReviewTests(unittest.TestCase):
         reader.market_panel_visible.side_effect = [True, True, False]
         reader.read.return_value = {"zheshang": {"cash_cny": 0, "component_times": {"cash_balance": "observed"}}}
         reader.products.side_effect = [[], [object()]]
-        reader.read_empty_orders.return_value = True
+        reader.read_pending_orders.return_value = {"records": []}
 
         refreshed = DesktopReader.refresh_panels(reader, "zheshang")
 
@@ -261,8 +455,8 @@ class DesktopReviewTests(unittest.TestCase):
         reader.open_buy_panel.assert_not_called()
         reader.select_buy_weight.assert_not_called()
         self.assertEqual([call[0] for call in reader.mock_calls if call[0] in {
-            "close_buy_panel", "open_orders_panel", "open_waiting_orders", "close_orders_panel",
-        }], ["close_buy_panel", "open_orders_panel", "open_waiting_orders", "close_orders_panel"])
+            "close_buy_panel", "open_orders_panel", "open_waiting_orders", "return_from_orders",
+        }], ["return_from_orders", "close_buy_panel", "open_orders_panel", "open_waiting_orders", "return_from_orders"])
 
     def test_refresh_leaves_an_unrecognized_modal_alone(self):
         reader = Mock()
@@ -271,7 +465,8 @@ class DesktopReviewTests(unittest.TestCase):
         reader.open_buy_panel.side_effect = ValueError("A dialog is already open")
         reader.open_orders_panel.side_effect = ValueError("A dialog is already open")
 
-        self.assertEqual(DesktopReader.refresh_panels(reader, "zheshang"), {})
+        with patch("monitor.jd_desktop.time.sleep"), self.assertLogs("monitor.jd_desktop", level="WARNING"):
+            self.assertEqual(DesktopReader.refresh_panels(reader, "zheshang"), {})
         reader.close_buy_panel.assert_not_called()
         reader.close_orders_panel.assert_not_called()
 
@@ -281,7 +476,7 @@ class DesktopReviewTests(unittest.TestCase):
         reader.read.return_value = {"zheshang": {"cash_cny": 0, "component_times": {"cash_balance": "captured"}}}
         reader.open_orders_panel.side_effect = TransientDesktopRead()
         reader.products.side_effect = [[], [object()], [object()]]
-        reader.read_empty_orders.return_value = True
+        reader.read_pending_orders.return_value = {"records": []}
 
         with patch("monitor.jd_desktop.UI_READ_ERRORS", (TransientDesktopRead,)), \
                 patch("monitor.jd_desktop.time.sleep") as sleep, \
@@ -292,20 +487,37 @@ class DesktopReviewTests(unittest.TestCase):
         self.assertIn("orders", refreshed)
         sleep.assert_called_once_with(1)
         reader.open_orders_panel.assert_called_once_with("zheshang")
-        reader.close_orders_panel.assert_called_once_with("zheshang")
+        self.assertEqual(reader.return_from_orders.call_count, 2)
+
+    def test_temporary_missing_buy_panel_is_retried_without_reopening_visible_form(self):
+        reader = Mock()
+        reader.open_buy_panel.side_effect = ValueError("Cannot identify one market panel opener")
+        reader.market_panel_visible.side_effect = [False, True, True, False]
+        reader.read.return_value = {"zheshang": {"cash_cny": 0, "component_times": {"cash_balance": "captured"}}}
+        reader.products.side_effect = [[], [object()]]
+        reader.read_pending_orders.return_value = {"records": []}
+
+        with patch("monitor.jd_desktop.time.sleep") as sleep:
+            result = DesktopReader.refresh_panels(reader, "zheshang")
+
+        sleep.assert_called_once_with(1)
+        reader.open_buy_panel.assert_called_once_with("zheshang")
+        reader.close_buy_panel.assert_called_once_with("zheshang")
+        self.assertEqual(result["cash"], (0, "captured"))
+        self.assertIn("orders", result)
 
     def test_exhausted_cash_retries_still_return_the_independently_read_orders(self):
         reader = Mock()
         reader.market_panel_visible.side_effect = TransientDesktopRead()
         reader.products.side_effect = [[], [object()]]
-        reader.read_empty_orders.return_value = True
+        reader.read_pending_orders.return_value = {"records": []}
 
         with patch("monitor.jd_desktop.UI_READ_ERRORS", (TransientDesktopRead,)), \
                 patch("monitor.jd_desktop.time.sleep") as sleep, \
                 self.assertLogs("monitor.jd_desktop", level="WARNING"):
             refreshed = DesktopReader.refresh_panels(reader, "zheshang")
 
-        self.assertEqual(list(refreshed), ["orders"])
+        self.assertEqual(set(refreshed), {"orders", "pending_orders"})
         self.assertEqual(reader.market_panel_visible.call_count, 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
         reader.open_orders_panel.assert_called_once_with("zheshang")
@@ -314,9 +526,10 @@ class DesktopReviewTests(unittest.TestCase):
         reader = Mock()
         reader.return_from_orders.side_effect = ValueError("A dialog is already open")
         reader.products.return_value = [object()]
-        reader.read_empty_orders.return_value = True
+        reader.read_pending_orders.return_value = {"records": []}
 
-        self.assertIn("orders", DesktopReader.refresh_panels(reader, "zheshang"))
+        with patch("monitor.jd_desktop.time.sleep"), self.assertLogs("monitor.jd_desktop", level="WARNING"):
+            self.assertIn("orders", DesktopReader.refresh_panels(reader, "zheshang"))
         reader.open_orders_panel.assert_not_called()
         reader.open_waiting_orders.assert_not_called()
         reader.close_orders_panel.assert_not_called()
@@ -351,6 +564,30 @@ class DesktopReviewTests(unittest.TestCase):
         reader.open_review.side_effect = ValueError("form not visible")
         self.assertTrue(process_review(self.conn, reader))
         self.assertEqual(review_state(self.conn)["status"], "unverified")
+
+    def test_limit_buy_confirmation_claim_is_single_use_even_when_click_result_is_unknown(self):
+        plan = {"price": "600.00", "grams": "1", "deadline": "2026-11-27T23:59:59+08:00", "stop": 500}
+        reader = Mock()
+        module = "monitor.jd_desktop_limit_buy"
+        with patch(module + ".current_plan", return_value=plan), patch(module + ".prepare") as prepare:
+            request = request_review(self.conn, "zheshang", "prepare_limit_buy", advice_id=83, order_index=0)
+            self.assertTrue(process_review(self.conn, reader))
+            self.assertEqual(review_state(self.conn)["status"], "prepared")
+            prepare.assert_called_once_with(reader, "zheshang", plan)
+            request_review(self.conn, "zheshang", "confirm_limit_buy", draft_id=request["id"])
+
+            def click(_, bank, prepared, claim):
+                self.assertEqual((bank, prepared), ("zheshang", plan))
+                claim()
+                raise OSError("unknown response")
+
+            with patch(module + ".confirm", side_effect=click) as confirm:
+                self.assertTrue(process_review(self.conn, reader))
+                self.assertEqual(review_state(self.conn)["status"], "confirmation_requested")
+                self.assertFalse(process_review(self.conn, reader))
+                confirm.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "已发送过预约确认"):
+                request_review(self.conn, "zheshang", "prepare_limit_buy", advice_id=83, order_index=0)
 
     def test_sell_coupon_uses_one_verified_choice_and_checks_the_result(self):
         prefix = SELL_COUPON_POPUP

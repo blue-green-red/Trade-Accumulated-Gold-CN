@@ -15,8 +15,10 @@ def protection_state(source):
     orders=source.get('pending_orders') or {}
     fresh=source.get('status')=='fresh' and orders.get('status')=='fresh'
     complete=fresh and bool(orders.get('complete'))
-    count=sum(o.get('kind')=='take_profit_stop_loss' and o.get('status','pending') in ('pending','partially_filled')
-              and bool(number(o.get('loss_price_cny'))) for o in orders.get('records',[]))
+    count=sum(o.get('status','pending') in ('pending','partially_filled')
+              and bool(number(o.get('price_cny')) if o.get('kind')=='stop_loss' else
+                       number(o.get('loss_price_cny')) if o.get('kind')=='take_profit_stop_loss' else None)
+              for o in orders.get('records',[]))
     return {'status':('present' if count else 'none' if complete else 'unknown') if fresh else 'unknown',
             'count':count if fresh else None,'complete':complete,
             'observed_at':(source.get('component_times') or {}).get('pending_orders')}
@@ -234,12 +236,14 @@ def validate_downside(value,source,require=False):
         scenario['checks']=checks
         warnings.extend('下跌情景：'+c for c in checks)
     for order in value.get('suggested_orders',[]):
-        if order['kind']!='take_profit_stop_loss':continue
-        matching=[s for s in scenarios if abs(s['price_cny']-(order.get('loss_price_cny') or 0))<1e-8 and not s.get('checks')]
+        if order['kind'] not in ('stop_loss','take_profit_stop_loss'):continue
+        level=order.get('price_cny' if order['kind']=='stop_loss' else 'loss_price_cny') or 0
+        matching=[s for s in scenarios if abs(s['price_cny']-level)<1e-8 and not s.get('checks')]
         check=None
-        if not matching and require:check='组合止损缺少同价的下跌加仓/持有/退出比较'
+        label='独立止损' if order['kind']=='stop_loss' else '组合止损'
+        if not matching and (require or order['kind']=='stop_loss'):check=label+'缺少同价的下跌加仓/持有/退出比较'
         elif matching and not any(s['price_role'] in ('thesis_invalidation','risk_limit') and s['preferred_action']=='sell' for s in matching):
-            check='组合止损与下跌情景选择不一致，压力测试或入场参考不能直接当作卖出依据'
+            check=label+'与下跌情景选择不一致，压力测试或入场参考不能直接当作卖出依据'
         if check:
             order.setdefault('checks',[]).append(check);warnings.append('条件单建议：'+check)
     return warnings

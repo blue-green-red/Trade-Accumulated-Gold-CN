@@ -269,6 +269,10 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
             q['status']='fresh' if fresh and -30<=q_age<=180 else 'historical'
         if snap.get('source') == 'desktop':
             row['holding_pnl_basis'] = 'jd_desktop_display'
+            sellable_at = (row.get('component_times') or {}).get('sellable_grams')
+            if sellable_at and (not fresh or not 0 <= age(sellable_at, now) <= DESKTOP_CASH_MAX_AGE):
+                row['sellable_grams'] = None
+                row['coverage'] = {**(row.get('coverage') or {}), 'sellable_grams': 'stale'}
             if fresh:
                 row['message'] = '已读取京东金融桌面版的积存金页面。'
         else:

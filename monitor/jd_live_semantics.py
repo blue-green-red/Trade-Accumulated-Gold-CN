@@ -112,7 +112,7 @@ def live_notification_parts(value, account, now):
     result.update(action='wait', action_status='current', grams=None, price_condition='none', price_cny=None,
                   immediate_buy_paused=True, review_conditions=[], limit_buy_reviews=[])
     result['suggested_orders']=[order for order in result['suggested_orders']
-                                if order['kind'] in ('limit_sell','take_profit_stop_loss')]
+                                if order['kind'] in ('limit_sell','take_profit','stop_loss','take_profit_stop_loss')]
     pending_buys = {order['order_key'] for order in (account.get('pending_orders') or {}).get('records', [])
                     if order.get('action') == 'buy'}
     result['order_management']=[{**order,'reason':''} for order in result['order_management']

@@ -1,5 +1,6 @@
 <script setup>
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { actionErrors, openDesktopReview, pending } from "../composables/dashboard";
 import LiveRiskSummary from "./LiveRiskSummary.vue";
 import DownsideReview from "./DownsideReview.vue";
 import PositionPath from "./PositionPath.vue";
@@ -18,8 +19,36 @@ const props = defineProps({
   account: Object,
   advice: Object,
   quoteFresh: Boolean,
+  desktop: Boolean,
   section: { type: String, default: "advice" },
 });
+const limitDraft = ref(null);
+const limitMessage = ref("");
+const limitIndex = ref(null);
+async function prepareLimit(index, kind) {
+  limitIndex.value = index;
+  limitDraft.value = null;
+  limitMessage.value = "";
+  limitDraft.value = await openDesktopReview(props.account.bank, `prepare_${kind}`, {
+    advice_id: props.advice.id,
+    order_index: index,
+  });
+}
+async function confirmLimit() {
+  const draft = limitDraft.value;
+  limitDraft.value = null;
+  const kind = draft.plan.kind || "limit_buy";
+  const label = proposalNames[kind];
+  const result = await openDesktopReview(props.account.bank, `confirm_${kind}`, { draft_id: draft.id });
+  if (result)
+    limitMessage.value = result.order_submitted
+      ? result.returned_home
+        ? `京东${label}委托已提交，已返回积存金首页。`
+        : `京东${label}委托已提交，返回首页待核对。`
+      : result.payment_pin_entered
+        ? "支付密码已填入京东，等待挂单结果。"
+        : "预约确认已交给京东。如提示支付验证，请在京东窗口完成。";
+}
 const states = {
   current: "有效 · 人工参考",
   review_required: "建议需核对",
@@ -134,6 +163,8 @@ const thesisStates = {
 const proposalNames = {
   limit_buy: "限价买入",
   limit_sell: "限价卖出",
+  take_profit: "止盈卖出",
+  stop_loss: "止损卖出",
   take_profit_stop_loss: "止盈止损卖出",
 };
 const proposalState = (order) => {
@@ -472,7 +503,9 @@ const proposalState = (order) => {
                   ? "止盈 ≥"
                   : order.kind === "limit_buy"
                     ? "买入价 ≤"
-                    : "卖出价 ≥"
+                    : order.kind === "stop_loss"
+                      ? "止损价 ≤"
+                      : "卖出价 ≥"
               }}
               {{ num(order.price_cny) }} 元/克
               <template v-if="order.kind === 'take_profit_stop_loss'">
@@ -483,6 +516,22 @@ const proposalState = (order) => {
               条件单截止 {{ fmtTs(order.expires_at) }} · 北京时间
             </div>
             <div class="live-advice-reason">{{ order.reason }}</div>
+            <template v-if="desktop && proposalNames[order.kind] && advice.lifecycle_status === 'current' && !order.checks?.length && !pastDeadline(order)">
+              <button class="link-btn" :disabled="pending['desktop-review']" @click="prepareLimit(i, order.kind)">
+                预填京东{{ proposalNames[order.kind] }}
+              </button>
+              <template v-if="limitIndex === i">
+                <div v-if="limitDraft" class="sub">
+                  {{ proposalNames[order.kind] }} {{ ['limit_buy', 'stop_loss'].includes(order.kind) ? "≤" : "≥" }}
+                  {{ limitDraft.plan.price }} 元/克
+                  <template v-if="limitDraft.plan.loss_price"> · 止损 ≤ {{ limitDraft.plan.loss_price }} 元/克</template>
+                  · {{ limitDraft.plan.grams }} 克 · 京东截止 {{ fmtTs(limitDraft.plan.deadline) }}
+                  <template v-if="['limit_buy', 'limit_sell'].includes(order.kind)"> · 自动重试开启</template>
+                  <button class="link-btn" :disabled="pending['desktop-review']" @click="confirmLimit">确认{{ proposalNames[order.kind] }}</button>
+                </div>
+                <div class="sub" role="status">{{ actionErrors['desktop-review'] || limitMessage }}</div>
+              </template>
+            </template>
             <OrderImpact :effects="order.account_effects" :kind="order.kind" />
             <div
               v-for="check in order.checks || []"

@@ -72,7 +72,7 @@ def terms(order,*,multiline=False):
         prices=('止盈 ≥ '+(f'{price:g}元/克' if price is not None else '待确认')+
                 ' / 止损 ≤ '+(f'{loss:g}元/克' if loss is not None else '待确认'))
     else:
-        symbol={'limit_buy':'≤','limit_sell':'≥'}.get(order.get('kind')) or {'at_or_below':'≤','at_or_above':'≥','reference':'参考价'}.get(order.get('price_condition'),'参考价')
+        symbol={'limit_buy':'≤','limit_sell':'≥','take_profit':'止盈 ≥','stop_loss':'止损 ≤'}.get(order.get('kind')) or {'at_or_below':'≤','at_or_above':'≥','reference':'参考价'}.get(order.get('price_condition'),'参考价')
         prices=f'{symbol} {price:g}元/克' if price is not None else '价格待确认'
     filled=order.get('filled_grams')
     remaining=(f'（已成交{filled:g}克）' if filled is not None and filled>0 else

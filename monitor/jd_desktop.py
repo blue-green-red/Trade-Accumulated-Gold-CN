@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from .jd_live_readonly import PRODUCTS, age, enabled_banks, number, record_failure, record_success
+from .jd_order_types import ORDER_KINDS
 from .trade_costs import number as fee_number
 
 log = logging.getLogger(__name__)
@@ -56,7 +57,11 @@ ORDER_TABS = {
     "limit_buy": "限价买入", "limit_sell": "限价卖出",
     "take_profit_stop_loss": "止盈止损", "pending_orders": "等待中",
 }
+WAITING_TAB = re.compile(r"等待中(?:\((\d+)\))?")
 REVIEW_KEY = "jd_desktop_review"
+LIMIT_CLAIM_PREFIX = "jd_desktop_limit_claim:"
+LIMIT_ORDER_ACTIONS = {f"{operation}_{kind}" for operation in ("prepare", "confirm") for kind in ORDER_KINDS}
+AUTO_LIMIT_ACTIONS = {f"execute_{kind}" for kind in ORDER_KINDS} | {"cancel_limit_order"}
 REVIEW_QUEUE_SECONDS = 25
 DECIMAL = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
@@ -75,6 +80,12 @@ def field_grams(labels):
     if len(labels) == 1 and DECIMAL.fullmatch(labels[0]):
         return Decimal(labels[0].replace(",", ""))
     return None
+
+
+def conditional_tabs(labels):
+    tabs = labels[:len(ORDER_TABS)]
+    expected = list(ORDER_TABS.values())
+    return len(tabs) == len(expected) and tabs[:-1] == expected[:-1] and bool(WAITING_TAB.fullmatch(tabs[-1]))
 
 
 def buy_gram_rule(labels):
@@ -255,12 +266,12 @@ class DesktopReader:
             if bank is not None and not page.CurrentIsOffscreen:
                 yield bank, page
 
-    def labels(self, page):
+    def labels(self, page, *, include_offscreen=False):
         uia = self.uia
         static_text = self.client.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_TextControlTypeId)
         return [item.CurrentName.strip().replace("（", "(").replace("）", ")")
                 for item in self.elements(page, uia.TreeScope_Descendants, static_text)
-                if not item.CurrentIsOffscreen and item.CurrentName]
+                if (include_offscreen or not item.CurrentIsOffscreen) and item.CurrentName]
 
     def dialogs(self, page):
         uia = self.uia
@@ -388,7 +399,9 @@ class DesktopReader:
         uia = self.uia
         condition = self.client.CreatePropertyCondition(uia.UIA_ClassNamePropertyId, "bottom-view-wrap__config-dl")
         matches = [item for item in self.elements(page, uia.TreeScope_Descendants, condition)
-                   if item.CurrentIsEnabled and not item.CurrentIsOffscreen and self.labels(item) == ["条件单"]]
+                   if item.CurrentIsEnabled and not item.CurrentIsOffscreen
+                   and (labels := self.labels(item))[-1:] == ["条件单"]
+                   and (len(labels) == 1 or len(labels) == 2 and labels[0].isdigit())]
         if len(matches) != 1:
             raise ValueError("Cannot identify one conditional order viewer")
         self.invoke(matches[0])
@@ -403,18 +416,21 @@ class DesktopReader:
         _, page = pages[0]
         uia = self.uia
         labels = self.labels(page)
-        if labels[:len(ORDER_TABS)] != list(ORDER_TABS.values()) or self.dialogs(page):
+        if not conditional_tabs(labels) or self.dialogs(page):
             return None
-        condition = self.client.CreatePropertyCondition(uia.UIA_NamePropertyId, label)
+        actual = labels[len(ORDER_TABS) - 1] if label == "等待中" else label
+        condition = self.client.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_TextControlTypeId)
         links = [item for item in self.elements(page, uia.TreeScope_Descendants, condition)
-                 if item.CurrentControlType == uia.UIA_TextControlTypeId and not item.CurrentIsOffscreen]
-        if len(links) != 1:
+                 if not item.CurrentIsOffscreen and item.CurrentName.strip().replace("（", "(").replace("）", ")") == actual]
+        # conditional_tabs verifies the page's leading navigation labels. The first
+        # matching text is its tab; later matches can be the selected monitor type.
+        if not links:
             return None
         parent = self.client.RawViewWalker.GetParentElement(links[0])
         if (not parent.CurrentIsEnabled
                 or parent.CurrentIsOffscreen
                 or not parent.GetCurrentPropertyValue(uia.UIA_IsInvokePatternAvailablePropertyId)
-                or self.labels(parent) != [label]):
+                or self.labels(parent) != [actual]):
             return None
         return parent
 
@@ -666,19 +682,42 @@ class DesktopReader:
             return None
         return field_grams([value[0].removesuffix("元").strip()])
 
-    def read_empty_orders(self, bank):
+    def read_sellable_grams(self, bank):
+        self.open_market_panel(bank, "market_sell")
+        try:
+            return wait_for(
+                lambda: field_grams(self.gram_input_labels(bank, "market_sell") or []),
+                lambda value: value is not None and value >= 0,
+            )
+        finally:
+            self.close_market_panel(bank, "market_sell")
+
+    def read_conditional_sellable_grams(self, bank):
+        from .jd_desktop_limit_buy import order_page
+
+        self.open_review(bank, "take_profit_stop_loss")
+        try:
+            def read():
+                labels = self.labels(order_page(self, bank, "stop_loss"))
+                displayed = [label.removeprefix("最多可卖出").removesuffix("克") for label in labels
+                             if label.startswith("最多可卖出") and label.endswith("克")]
+                return field_grams(displayed)
+
+            return wait_for(read, lambda grams: grams is not None and grams >= 0)
+        finally:
+            self.return_from_orders(bank)
+
+    def waiting_page(self, bank):
         pages = list(self.products((bank,), ORDERS_PATH))
-        if len(pages) != 1:
-            return False
-        _, page = pages[0]
-        uia = self.uia
-        condition = self.client.CreatePropertyCondition(uia.UIA_NamePropertyId, "等待中")
-        waiting = list(self.elements(page, uia.TreeScope_Descendants, condition))
-        return (
-            len(waiting) == 1
-            and "active" in self.client.RawViewWalker.GetParentElement(waiting[0]).CurrentClassName.split()
-            and empty_waiting_orders(self.labels(page))
-        )
+        if len(pages) == 1 and self.order_tab_active(bank, "等待中"):
+            return pages[0][1]
+        return None
+
+    def read_pending_orders(self, bank):
+        from .jd_desktop_cancel import pending_orders
+
+        page = self.waiting_page(bank)
+        return pending_orders(self.labels(page), bank) if page is not None else None
 
     def close_orders_panel(self, bank):
         uia = self.uia
@@ -701,7 +740,7 @@ class DesktopReader:
         if len(pages) != 1:
             raise ValueError("Cannot identify one conditional order page")
         _, page = pages[0]
-        if self.labels(page)[:len(ORDER_TABS)] != list(ORDER_TABS.values()) or self.dialogs(page):
+        if not conditional_tabs(self.labels(page)) or self.dialogs(page):
             raise ValueError("The conditional order page cannot be safely closed")
         self.close_orders_panel(bank)
         if not wait_for(lambda: not list(self.products((bank,), ORDERS_PATH))
@@ -721,7 +760,7 @@ class DesktopReader:
             try:
                 snapshot = wait_for(lambda: self.read((bank,), now()).get(bank, {}),
                                     lambda result: result.get("cash_cny") is not None)
-                if snapshot:
+                if snapshot and snapshot.get("cash_cny") is not None:
                     values["cash"] = (snapshot["cash_cny"], snapshot["component_times"]["cash_balance"])
                 if not buy_already_open:
                     self.select_buy_weight(bank)
@@ -738,11 +777,17 @@ class DesktopReader:
 
         def read_orders():
             nonlocal opening_orders
+            def capture():
+                pending = self.read_pending_orders(bank)
+                if pending is not None:
+                    values.update(orders=now(), pending_orders=pending)
+                    return True
+                return False
+
             # An Invoke can succeed just before UI Automation reports a transient error.
             page_is_open = bool(list(self.products((bank,), ORDERS_PATH)))
             if page_is_open and not opening_orders:
-                if self.read_empty_orders(bank):
-                    values["orders"] = now()
+                capture()
                 return
             if not page_is_open:
                 opening_orders = True
@@ -750,17 +795,30 @@ class DesktopReader:
             try:
                 if wait_for(lambda: list(self.products((bank,), ORDERS_PATH)), bool):
                     self.open_waiting_orders(bank)
-                    if wait_for(lambda: self.read_empty_orders(bank), bool):
-                        values["orders"] = now()
+                    wait_for(capture, bool)
             finally:
-                self.close_orders_panel(bank)
+                self.return_from_orders(bank)
 
-        for component, read in (("余额", read_cash), ("条件单", read_orders)):
+        def capture_component(component, key, read):
+            failure = None
+
+            def attempt():
+                nonlocal failure
+                try:
+                    read()
+                except ValueError as exc:
+                    failure = str(exc)
+                return key in values
+
             try:
-                retry_ui(read, component)
-            except (ValueError, *UI_READ_ERRORS):
-                # A failed supplemental view must not discard the other captured fields.
-                continue
+                retry_ui(attempt, component, ready=bool)
+            except UI_READ_ERRORS as exc:
+                failure = type(exc).__name__
+            if key not in values:
+                log.warning("京东桌面 %s %s未核实 (%s)", bank, component, failure or "页面未返回可核对数据")
+
+        capture_component("余额", "cash", read_cash)
+        capture_component("条件单", "orders", read_orders)
         return values
 
 
@@ -801,14 +859,27 @@ def review_state(conn):
     return json.loads(row[0]) if row else {}
 
 
-def write_review(conn, value, now):
+def write_review(conn, value, now, key=REVIEW_KEY):
     conn.execute("INSERT INTO state(key,value,updated_at) VALUES(?,?,?) "
                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                 (REVIEW_KEY, json.dumps(value), now.isoformat()))
+                 (key, json.dumps(value), now.isoformat()))
 
 
-def request_review(conn, bank, action):
-    if not isinstance(action, str) or action not in MARKET_PANELS | ORDER_TABS:
+def limit_claim_key(bank, plan):
+    kind = plan.get("kind", "limit_buy")
+    suffix = "" if kind == "limit_buy" else ":sell" if kind == "limit_sell" else ":" + kind
+    return LIMIT_CLAIM_PREFIX + bank + suffix
+
+
+def limit_confirmed(conn, bank, plan):
+    claim = conn.execute("SELECT value FROM state WHERE key=?", (limit_claim_key(bank, plan),)).fetchone()
+    previous = json.loads(claim[0]).get("plan", {}) if claim else {}
+    return (all(previous.get(key) == plan[key] for key in ("price", "grams", "deadline"))
+            and previous.get("loss_price") == plan.get("loss_price"))
+
+
+def request_review(conn, bank, action, *, advice_id=None, order_index=None, draft_id=None):
+    if not isinstance(action, str) or action not in MARKET_PANELS.keys() | ORDER_TABS.keys() | LIMIT_ORDER_ACTIONS:
         raise ValueError("请选择有效的京东核对入口")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -821,11 +892,25 @@ def request_review(conn, bank, action):
             raise RuntimeError("京东正在打开另一个页面")
         value = {"id": uuid4().hex, "bank": bank, "action": action,
                  "status": "queued", "requested_at": now.isoformat()}
+        if action in LIMIT_ORDER_ACTIONS and action.startswith("prepare_"):
+            if type(advice_id) is not int or type(order_index) is not int:
+                raise ValueError("请选择具体的 AI 限价单。")
+            from .jd_desktop_limit_buy import current_plan
+            plan = current_plan(conn, bank, advice_id, order_index, now, kind=action.removeprefix("prepare_"))
+            if limit_confirmed(conn, bank, plan):
+                raise ValueError("已发送过预约确认，请先查看京东待成交记录。")
+            value.update(advice_id=advice_id, order_index=order_index, plan=plan)
+        elif action in LIMIT_ORDER_ACTIONS:
+            if (old.get("id") != draft_id or old.get("bank") != bank or old.get("status") != "prepared"
+                    or old.get("action") != action.replace("confirm_", "prepare_", 1)
+                    or not 0 <= age(old.get("finished_at"), now) < 90):
+                raise ValueError("京东草稿已更新或超时，请重新预填。")
+            value.update(advice_id=old["advice_id"], order_index=old["order_index"], plan=old["plan"])
         write_review(conn, value, now)
     return value
 
 
-def process_review(conn, reader):
+def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
     if review_state(conn).get("status") != "queued":
         return False
     with conn:
@@ -837,22 +922,134 @@ def process_review(conn, reader):
         if age(value["requested_at"], now) >= REVIEW_QUEUE_SECONDS or value["bank"] not in enabled_banks(conn):
             write_review(conn, {**value, "status": "expired"}, now)
             return False
+        if value["action"] in AUTO_LIMIT_ACTIONS and (
+                not auto_limit_orders or armed_at and value["requested_at"] < armed_at):
+            write_review(conn, {**value, "status": "expired"}, now)
+            return False
         value.update(status="opening", started_at=now.isoformat())
         write_review(conn, value, now)
-    try:
-        detail = reader.open_review(value["bank"], value["action"])
-    except Exception:
-        value["status"] = "unverified"
+    if value["action"] == "cancel_limit_order":
+        from .jd_desktop_auto_orders import record_mutation
+        from .jd_desktop_cancel import (
+            cancel, cancellation_plan, claim_key as cancel_claim_key, discard_cancellation_confirmation,
+        )
+
+        bank = value["bank"]
+        plan = value["plan"]
+        claim_key = cancel_claim_key(bank, plan)
+        claimed = False
+        started = False
+
+        def claim_cancellation():
+            nonlocal claimed
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                at = datetime.now(timezone.utc)
+                latest = cancellation_plan(conn, bank, value["advice_id"], value["order_index"], at)
+                if (latest != plan or review_state(conn).get("id") != value["id"]
+                        or conn.execute("SELECT 1 FROM state WHERE key=?", (claim_key,)).fetchone()):
+                    raise ValueError("撤单参数已变更或已发起撤销。")
+                write_review(conn, {"plan": plan, "request_id": value["id"]}, at, claim_key)
+                record_mutation(conn, value, at)
+            claimed = True
+
+        try:
+            if plan != cancellation_plan(conn, bank, value["advice_id"], value["order_index"], now):
+                raise ValueError("撤单参数已变更。")
+            retry_ui(lambda: reader.landing_page(bank), "撤单前的积存金首页")
+            started = True
+            value.update(cancel(reader, bank, plan, claim_cancellation))
+            value["status"] = "order_removed" if value["order_removed_from_pending"] else (
+                "confirmation_requested" if claimed else "unverified"
+            )
+        except Exception as exc:
+            value["status"] = "confirmation_requested" if claimed else "unverified"
+            if isinstance(exc, ValueError):
+                value["message"] = str(exc)
+            if started and not claimed:
+                try:
+                    discard_cancellation_confirmation(reader, bank)
+                    reader.return_from_orders(bank)
+                    value["returned_home"] = True
+                except Exception:
+                    pass
+        value["mutation_claimed"] = claimed
+        value["refresh_required"] = started
+    elif value["action"] in LIMIT_ORDER_ACTIONS | AUTO_LIMIT_ACTIONS:
+        from .jd_desktop_limit_buy import LimitBuyError, confirm, current_plan, prepare
+
+        operation, kind = value["action"].split("_", 1)
+        automatic = operation == "execute"
+        confirming = operation in ("confirm", "execute")
+        claimed = False
+        started = not automatic
+
+        def claim_confirmation():
+            nonlocal claimed
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                at = datetime.now(timezone.utc)
+                latest = current_plan(conn, value["bank"], value["advice_id"], value["order_index"], at,
+                                      kind=kind, automatic=automatic)
+                if plan != latest or review_state(conn).get("id") != value["id"]:
+                    raise LimitBuyError("京东草稿参数已更新，请重新预填。")
+                key = limit_claim_key(value["bank"], plan)
+                if limit_confirmed(conn, value["bank"], plan):
+                    raise LimitBuyError("已发送过预约确认，请先查看京东待成交记录。")
+                write_review(conn, {"plan": plan, "request_id": value["id"]}, at, key)
+                if automatic:
+                    from .jd_desktop_auto_orders import record_mutation
+
+                    record_mutation(conn, value, at)
+            claimed = True
+
+        try:
+            plan = current_plan(conn, value["bank"], value["advice_id"], value["order_index"], now,
+                                kind=kind, automatic=automatic)
+            if plan != value["plan"]:
+                raise LimitBuyError("京东草稿参数已变化，请重新预填。")
+            if confirming:
+                if automatic:
+                    from .jd_desktop_auto_orders import verify_waiting_list
+
+                    reader.landing_page(value["bank"])
+                    started = True
+                    verify_waiting_list(conn, reader, value["bank"], now)
+                    prepare(reader, value["bank"], plan)
+                value.update(confirm(reader, value["bank"], plan, claim_confirmation))
+                value["status"] = "confirmation_requested"
+            else:
+                prepare(reader, value["bank"], plan)
+                value["status"] = "prepared"
+        except ValueError as exc:
+            value.update(status="confirmation_requested" if claimed else "unverified", message=str(exc))
+        except Exception:
+            value["status"] = "confirmation_requested" if claimed else "unverified"
+        if value["status"] == "unverified" and started:
+            try:
+                reader.return_from_orders(value["bank"])
+                value["returned_home"] = True
+            except Exception:
+                pass
+        if automatic:
+            value["mutation_claimed"] = claimed
+            value["refresh_required"] = started
     else:
-        value["status"] = "opened"
-        if value["action"] == "market_buy" and detail == "grams":
-            value["unit"] = detail
-        elif value["action"] == "market_sell" and detail in ("applied", "none", "needs_review"):
-            value["coupon"] = detail
+        try:
+            detail = reader.open_review(value["bank"], value["action"])
+        except Exception:
+            value["status"] = "unverified"
+        else:
+            value["status"] = "opened"
+            if value["action"] == "market_buy" and detail == "grams":
+                value["unit"] = detail
+            elif value["action"] == "market_sell" and detail in ("applied", "none", "needs_review"):
+                value["coupon"] = detail
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         if review_state(conn).get("id") == value["id"]:
-            write_review(conn, value, datetime.now(timezone.utc))
+            finished = datetime.now(timezone.utc)
+            write_review(conn, {**value, "finished_at": finished.isoformat()}, finished)
     return True
 
 
@@ -867,6 +1064,7 @@ def sync_desktop(store, reader, *, refresh_panels=False):
     snapshots, first_observed_at = retry_ui(lambda: read_core(banks), "持仓与报价",
                                            ready=lambda snapshot: bool(snapshot[0]))
     captured = False
+    incomplete = False
     for bank in enabled_banks(store.conn):
         data = snapshots.get(bank)
         observed_at = first_observed_at
@@ -878,7 +1076,10 @@ def sync_desktop(store, reader, *, refresh_panels=False):
             data = after.get(bank)
         if data is None:
             record_failure(store.conn, bank, "unavailable", observed_at)
+            incomplete = True
             continue
+        if refresh_panels and ("cash" not in extra or "orders" not in extra):
+            incomplete = True
         if extra:
             if "cash" in extra:
                 data["cash_cny"], data["component_times"]["cash_balance"] = extra["cash"]
@@ -889,13 +1090,28 @@ def sync_desktop(store, reader, *, refresh_panels=False):
                 data["buy_gram_rule"], data["component_times"]["buy_gram_rule"] = extra["buy_gram_rule"]
                 data["coverage"]["buy_gram_rule"] = "available"
             if "orders" in extra:
-                data["pending_order_count"] = 0
-                data["pending_orders"] = {
+                pending = extra.get("pending_orders", {
                     "records": [], "total_count": 0, "complete": True,
                     "scope": "bank_pending_conditional_orders",
-                }
+                })
+                data["pending_order_count"] = pending["total_count"]
+                data["pending_orders"] = pending
                 data["component_times"]["pending_orders"] = extra["orders"]
                 data["coverage"]["pending_orders"] = "available"
+                if data.get("sellable_grams") is None and (total := data.get("total_grams", 0)) > 0:
+                    try:
+                        available = retry_ui(lambda: reader.read_sellable_grams(bank), "可卖克重")
+                    except (ValueError, *UI_READ_ERRORS):
+                        available = None
+                    if available is None:
+                        try:
+                            available = retry_ui(lambda: reader.read_conditional_sellable_grams(bank), "条件单可卖克重")
+                        except (ValueError, *UI_READ_ERRORS):
+                            available = None
+                    if isinstance(available, Decimal) and 0 <= available <= Decimal(str(total)):
+                        data["sellable_grams"] = float(available)
+                        data["component_times"]["sellable_grams"] = datetime.now(timezone.utc).isoformat()
+                        data["coverage"]["sellable_grams"] = "available"
         row = store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank=?", (bank,)).fetchone()
         previous = json.loads(row[0]) if row else {}
         if previous.get("source") == SOURCE and previous.get("product_sku") == data.get("product_sku"):
@@ -903,7 +1119,9 @@ def sync_desktop(store, reader, *, refresh_panels=False):
             preserve_components(data, previous, keep_account_components=not refresh_panels and same_holdings)
         record_success(store.conn, bank, data, observed_at)
         captured = True
-    return "completed" if captured else "unavailable"
+    if not captured:
+        return "unavailable"
+    return "partial" if refresh_panels and incomplete else "completed"
 
 
 def preserve_components(data, previous, *, keep_account_components):
@@ -911,7 +1129,8 @@ def preserve_components(data, previous, *, keep_account_components):
     components = {"buy_gram_rule": ("buy_gram_rule",)}
     if keep_account_components:
         components.update(cash_balance=("cash_cny", "cash_source", "cash_scope"),
-                          pending_orders=("pending_orders", "pending_order_count"))
+                          pending_orders=("pending_orders", "pending_order_count"),
+                          sellable_grams=("sellable_grams",))
     for operation, keys in components.items():
         if (data["coverage"].get(operation) == "available"
                 or previous.get("coverage", {}).get(operation) != "available"):

@@ -83,7 +83,7 @@ class PositionPath(BaseModel):
     target_position_pct:Optional[float]=Field(ge=0,le=100,allow_inf_nan=False,description='路径条件成立后的目标总仓位，非本轮成交量；可至满仓，未知null')
     boundary_scenario_index:Optional[int]=Field(ge=0,le=1,strict=True,description='引用有效且preferred_action=sell的risk_limit或thesis_invalidation的0起索引；仅有压力测试、入场观察或无退出边界填null')
     exit_scope:Literal['tranche','plan']=Field(description='边界终止当前这批仓位或整套建仓；均须成交后刷新重评，非自动续买')
-    continuation:str=Field(min_length=1,max_length=1200,description='约150字，分开写上涨和回调的可核验条件、动作及保留仓位，含截止与退出范围。省去金额算式。完整句收尾。')
+    continuation:str=Field(min_length=1,max_length=1200,description='写后续上涨/回调的可核验条件、动作、保留仓位与退出范围，有明确时限才写截止。省去本轮理由和算式，完整句收尾。')
 
 
 def remaining(order):
@@ -100,12 +100,12 @@ def pending_orders(source,now):
 def coverage(value,source,now):
     orders=source.get('pending_orders') or {};pending=pending_orders(source,now)
     complete=source.get('status')=='fresh' and orders.get('status')=='fresh' and orders.get('complete') is True
-    protect=[o for o in pending if o.get('kind')=='take_profit_stop_loss']
+    protect=[o for o in pending if o.get('kind') in ('stop_loss','take_profit_stop_loss')]
     if any(o.get('expires_at') and (stamp(o['expires_at']) is None or stamp(o['expires_at'])<=now) for o in pending):complete=False
     amounts=[remaining(o) for o in protect]
     protected=sum(amounts) if complete and all(g is not None for g in amounts) else None
     drafts=[o for o in value.get('suggested_orders',[]) if not o.get('checks')]
-    proposed=sum(o['grams'] for o in drafts if o['kind']=='take_profit_stop_loss')
+    proposed=sum(o['grams'] for o in drafts if o['kind'] in ('stop_loss','take_profit_stop_loss'))
     buy_quantities=[remaining(o) for o in pending if o.get('action')=='buy']
     immediate=number(value.get('grams')) if value['action']=='buy' else 0
     added=(immediate+sum(buy_quantities)+sum(o['grams'] for o in drafts if o['kind']=='limit_buy')) if (
@@ -125,8 +125,8 @@ def validate(value,source,now,require=False):
     index=path.get('boundary_scenario_index');scenario=scenarios[index] if index is not None and index<len(scenarios) else None
     if index is not None and not scenario:checks.append('建仓边界引用的下跌情景不存在')
     orders=pending_orders(source,now)
-    protections=[o for o in orders if o.get('kind')=='take_profit_stop_loss']+[
-        o for o in value.get('suggested_orders',[]) if o['kind']=='take_profit_stop_loss' and not o.get('checks')]
+    protections=[o for o in orders if o.get('kind') in ('stop_loss','take_profit_stop_loss')]+[
+        o for o in value.get('suggested_orders',[]) if o['kind'] in ('stop_loss','take_profit_stop_loss') and not o.get('checks')]
     discarded_observation = False
     if scenario and (scenario.get('checks') or scenario.get('price_role') not in EXIT_ROLES or scenario.get('preferred_action')!='sell'):
         has_entry = value['action']=='buy' or any(o['kind']=='limit_buy' for o in value.get('suggested_orders',[]))
@@ -146,10 +146,11 @@ def validate(value,source,now,require=False):
     path['input_grams']=source.get('total_grams')
     if protections and not scenario:checks.append('存在退出保护，须明确对应的建仓边界及退出范围')
     boundary=path.get('boundary_price_cny')
-    levels=[o.get('loss_price_cny') for o in protections]+([boundary] if boundary is not None else [])
+    protective_levels=[o.get('price_cny' if o['kind']=='stop_loss' else 'loss_price_cny') for o in protections]
+    levels=protective_levels+([boundary] if boundary is not None else [])
     levels=[n for p in levels if (n:=number(p)) is not None and n>0]
     barrier=max(levels) if levels else None
-    if scenario and protections and not any(o.get('loss_price_cny')==boundary for o in protections):
+    if scenario and protections and boundary not in protective_levels:
         checks.append('建仓边界与可见退出保护不一致，需先说明并确认撤改后的方案')
     # Even an entry above a stop can overlap it on a gap; bank price-only orders have no lower bound.
     path['execution_note']='到边界或任一保护退出后，暂停旧追加方案，先核对成交、撤改旧买单并刷新账户再复评；独立京东委托不保证成交先后。'
@@ -262,7 +263,7 @@ def current_state(advice,account,conn=None):
         advice['action_status']='review_required'
         advice['_path_pause']=was_actionable
     for order in advice.get('suggested_orders',[]):
-        if order['kind'] not in ('limit_buy','take_profit_stop_loss'):continue
+        if order['kind'] not in ('limit_buy','stop_loss','take_profit_stop_loss'):continue
         warning=message if order['kind']=='limit_buy' else '当前已触达退出保护，不沿用旧参数新挂，需刷新重评'
         order.setdefault('checks',[]).append(warning);advice['checks'].append('条件单建议：'+warning)
         if order['kind']=='limit_buy':

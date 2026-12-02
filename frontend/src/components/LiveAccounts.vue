@@ -19,6 +19,8 @@ const props = defineProps({
   section: { type: String, default: "holdings" },
 });
 const rows = computed(() => props.data.live_readonly || []);
+const lastVerifiedSubmission = computed(() => props.data.desktop_auto_orders?.last_verified_submission);
+const submissionKinds = { limit_buy: "限价买入", limit_sell: "限价卖出", take_profit: "止盈卖出", stop_loss: "止损卖出", take_profit_stop_loss: "止盈止损卖出" };
 const desktopActions = {
   holdings: [["market_buy", "打开买入"], ["market_sell", "打开卖出"]],
   orders: [["limit_buy", "限价买入"], ["limit_sell", "限价卖出"],
@@ -39,6 +41,23 @@ const prefillLabels = {
   market_closed: "京东交易时段未开启",
   coupon_required: "请先在京东核对卖出优惠",
   unverified: "京东输入未通过读回校验",
+};
+const autoOrderLabels = {
+  watching: "等待新的真实账户建议",
+  no_order: "本轮没有可挂出的限价单",
+  waiting_desktop: "等待京东显示对应银行的积存金首页",
+  queued: "已排队，等待京东桌面执行",
+  plan_unverified: "限价建议未通过执行校验",
+  order_capacity_reached: "待成交条件单名额已满，等待撤单、成交或到期后复评",
+  cancellation_unverified: "撤单建议或对应委托未通过校验",
+  credential_unavailable: "京东支付凭据待配置",
+  order_already_sent: "相同参数的委托已发起确认",
+  awaiting_verification: "已发起操作，等待待成交明细核对",
+  awaiting_fresh_analysis: "上笔操作已核对，等待使用最新账户数据重新分析",
+  verified: "京东待成交明细已核对",
+  order_removed: "该委托已离开京东待成交列表",
+  unverified: "京东页面校验失败",
+  expired: "执行请求已过期",
 };
 async function openReview(bank, action, label) {
   reviewBank.value = bank;
@@ -153,6 +172,22 @@ const cashSource = (a) =>
           }}</span>
         </header>
         <div class="live-bank-body">
+          <div
+            v-if="data.desktop_auto_orders && section !== 'history'"
+            class="notice"
+            role="status"
+          >
+            <strong>AI 自动挂撤单</strong>
+            <div>{{ autoOrderLabels[data.desktop_auto_orders.status] }}</div>
+            <div v-if="lastVerifiedSubmission">
+              上次核实提交
+              {{ submissionKinds[lastVerifiedSubmission.kind] }}
+              {{ num(lastVerifiedSubmission.price_cny) }} 元/克 ·
+              <template v-if="lastVerifiedSubmission.loss_price_cny != null">止损 {{ num(lastVerifiedSubmission.loss_price_cny) }} 元/克 ·</template>
+              {{ quantity(lastVerifiedSubmission.grams) }} ·
+              {{ fmtTs(lastVerifiedSubmission.verified_at) }}
+            </div>
+          </div>
           <div
             v-if="data.desktop_prefill && ['holdings', 'advice'].includes(section)"
             class="notice"
@@ -406,6 +441,7 @@ const cashSource = (a) =>
                 :account="a"
                 :advice="v"
                 :quote-fresh="!!quoteCurrent(a)"
+                :desktop="data.live_readonly_sync?.source === 'desktop'"
                 :section="section"
               />
             </section>

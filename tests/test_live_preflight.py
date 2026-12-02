@@ -4,12 +4,13 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from monitor.store import Store
 from monitor.jd_live_readonly import ensure_schema, parse_account, record_success, accounts, model_input, PRODUCTS
 from monitor.jd_live_preflight import prepare, missing_inputs
-from monitor.jd_live_sync import refresh, sync_once, BrowserBusy, request_refresh
+from monitor.jd_live_sync import DESKTOP_DRAFT_WAIT, DESKTOP_PANEL_RETRY_SECONDS, refresh, run, sync_once, BrowserBusy, request_refresh
 from monitor.runtime_resources import slot
 from monitor.jd_live_advice import save
 from monitor.jd_live_review import request_reviews
@@ -98,6 +99,27 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result['status'],'degraded');self.assertTrue(result['can_analyze'])
         self.assertIn('orders',result['missing']['zheshang'])
 
+    def test_desktop_missing_details_wait_for_a_bounded_draft_protection(self):
+        now = datetime.now(timezone.utc)
+        self.populate(source='desktop', component_times={
+            'account': NOW.isoformat(), 'quote': NOW.isoformat(),
+            'cash_balance': (now - timedelta(minutes=4)).isoformat(),
+            'pending_orders': (now - timedelta(minutes=4)).isoformat(),
+        })
+        sync = {'status': DESKTOP_DRAFT_WAIT, 'blocked_until': (now + timedelta(seconds=30)).isoformat()}
+        self.s.set_state('jd_live_sync_status', sync)
+        result = prepare(self.s, wait_seconds=0)
+        self.assertEqual(result['status'], 'deferred')
+        self.assertFalse(result['can_analyze'])
+        request = self.s.get_state('jd_live_refresh')
+        self.assertEqual(request['source'], 'analysis')
+        self.assertIn('orders', request['components'])
+        self.s.set_state('jd_live_sync_status', {**sync, 'blocked_until': (now - timedelta(seconds=1)).isoformat()})
+        result = prepare(self.s, wait_seconds=0)
+        self.assertEqual(result['status'], 'degraded')
+        self.assertTrue(result['can_analyze'])
+        self.assertEqual(result['missing']['zheshang'], ['cash', 'orders'])
+
     def test_failure_is_explicit_and_cooldown_anchor_does_not_slide(self):
         self.fail_orders()
         with patch('monitor.jd_live_preflight.time.sleep',side_effect=lambda _:self.completed('unavailable')):
@@ -106,6 +128,43 @@ class PreflightTests(unittest.TestCase):
         with patch('monitor.jd_live_preflight.request_refresh') as request:
             again=prepare(self.s)
         request.assert_not_called();self.assertEqual(result['checked_at'],again['checked_at'])
+
+    def test_partial_desktop_refresh_leaves_unread_details_unverified(self):
+        self.fail_orders()
+        with patch('monitor.jd_live_preflight.time.sleep', side_effect=lambda _: self.completed('partial')):
+            result = prepare(self.s, wait_seconds=2)
+        self.assertEqual(result['status'], 'degraded')
+        self.assertEqual(result['missing']['zheshang'], ['orders'])
+
+    def test_desktop_retries_partial_panels_and_resumes_core_only_polling(self):
+        self.s.set_state('jd_live_refresh', {
+            'requested_at': (NOW - timedelta(minutes=3)).isoformat(),
+            'status': 'queued', 'source': 'analysis', 'components': ['core', 'orders'],
+        })
+        clock = [0]
+        stop_handlers = []
+        settings = SimpleNamespace(db_path=self.path, jd_live_source='desktop',
+                                   ai_trading_mode='live_only', ai_analysts=())
+
+        def sleep(_):
+            clock[0] += DESKTOP_PANEL_RETRY_SECONDS
+            if clock[0] >= 3 * DESKTOP_PANEL_RETRY_SECONDS:
+                stop_handlers[0]()
+
+        with (
+            patch('monitor.config.Settings', return_value=settings),
+            patch('monitor.jd_live_sync.os', SimpleNamespace(name='nt', environ={})),
+            patch('monitor.jd_live_sync.time', SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)),
+            patch('monitor.jd_live_sync.signal.signal', side_effect=lambda _, handler: stop_handlers.append(handler)),
+            patch('monitor.jd_live_sync.review_after_sync'),
+            patch('monitor.jd_desktop.DesktopReader'),
+            patch('monitor.jd_desktop.process_review', return_value=False),
+            patch('monitor.jd_desktop.sync_desktop', side_effect=['partial', 'completed', 'completed']) as sync,
+        ):
+            run()
+        self.assertEqual([call.kwargs['refresh_panels'] for call in sync.call_args_list], [True, True, False])
+        latest = self.s.get_state('jd_live_refresh')
+        self.assertEqual((latest['source'], latest['status']), ('recovery', 'completed'))
 
     def test_resources_wait_is_a_defer_not_permission_to_run_model(self):
         self.fail_orders()

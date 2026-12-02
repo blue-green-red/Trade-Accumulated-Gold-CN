@@ -6,6 +6,7 @@ import json
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -218,3 +219,22 @@ class PageDataTests(unittest.TestCase):
         self.assertEqual(value['advice'][0]['review_conditions'][0]['price_cny'],830)
         self.assertEqual(value['advice'][0]['order_management'][0]['action'],'keep')
         self.assertNotIn('suggested_orders',value['advice'][0])
+
+    def test_desktop_shows_verified_submission_alongside_latest_analysis_status(self):
+        from monitor.jd_desktop_auto_orders import MUTATION_PREFIX, STATE_KEY
+
+        f = self.f
+        settings = replace(f.settings, jd_live_source='desktop')
+        at = '2026-12-01T01:00:00+00:00'
+        f.m.store.set_state(STATE_KEY, {'armed_at': at, 'banks': {'zheshang': {'status': 'no_order'}}})
+        mutation = {'id': 'private-id', 'plan': {'kind': 'limit_buy', 'price': '777.30', 'grams': '150'},
+                    'verified_at': at, 'verification_result': 'observed_in_waiting_list'}
+        with patch('monitor.mobile_data.live_accounts', return_value=[{'bank': 'zheshang'}]):
+            f.m.store.set_state(MUTATION_PREFIX + 'zheshang', mutation)
+            status = page_data(settings, 'strategies', 'live/zheshang/orders')['desktop_auto_orders']
+            self.assertEqual(status, {'status': 'no_order', 'last_verified_submission': {
+                'kind': 'limit_buy', 'price_cny': 777.30, 'grams': 150.0, 'verified_at': at,
+            }})
+            f.m.store.set_state(MUTATION_PREFIX + 'zheshang', {**mutation, 'verification_result': 'absent_from_waiting_list'})
+            status = page_data(settings, 'strategies', 'live/zheshang/orders')['desktop_auto_orders']
+            self.assertEqual(status, {'status': 'no_order'})

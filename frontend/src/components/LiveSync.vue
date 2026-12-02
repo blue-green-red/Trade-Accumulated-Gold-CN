@@ -34,12 +34,14 @@ const needsLogin = computed(
         </div>
         <div class="sub" role="status">
           {{
-            busy
+            data.live_readonly_sync?.status === "waiting_for_desktop_form"
+              ? "正在短暂保留京东条件单草稿，稍后补采账户数据。"
+              : busy
               ? "正在更新账户数据…"
               : data.live_readonly_sync?.status === "waiting_for_resources"
                 ? "等待模型分析结束后恢复采集"
                 : desktop
-                  ? "请在京东金融打开积存金页面。看板仅读取页面上能看到的数据。"
+                  ? "首页金价和持仓约1分钟 · 余额及条件单在分析前按需刷新"
                   : "报价约1分钟 · 账户/委托约5分钟 · 手动交易后可立即刷新"
           }}
         </div>
@@ -50,8 +52,13 @@ const needsLogin = computed(
           {{
             data.live_readonly_refresh?.source === "analysis"
               ? "分析前账户刷新已完成"
-              : "上次手动刷新已完成"
+              : data.live_readonly_refresh?.source === "recovery"
+                ? "余额和待成交明细已重新核实"
+                : "上次手动刷新已完成"
           }}
+        </div>
+        <div v-else-if="data.live_readonly_refresh?.status === 'partial'" class="sub">
+          余额或待成交明细未完全核实，桌面采集会重试。
         </div>
       </div>
       <button

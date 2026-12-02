@@ -6,8 +6,10 @@ from .jd_live_conditions import stamp
 from .jd_live_semantics import notification_parts
 from .trade_costs import number
 
-LABELS={'daily_first':'当日首次真实账户分析','position_changed':'仓位或确认资金变化后的首次复评'}
+LABELS={'daily_first':'当日首次真实账户分析','position_changed':'仓位或确认资金变化后的首次复评',
+        'two_hour_update':'距上次真实账户通知已满两小时'}
 THRESHOLDS={'total_grams':.01,'cash_cny':1.}
+NOTICE_INTERVAL = timedelta(hours=2)
 
 
 def eligible(value):
@@ -18,6 +20,20 @@ def eligible(value):
     return not (part.get('notification_partial') and part['action'] in ('hold','wait')
                 and not part.get('suggested_orders')
                 and not any(o['action'] in ('cancel','replace') for o in part.get('order_management',[])))
+
+
+def notice_interval_elapsed(conn, model, bank, advice_id, at):
+    rows = conn.execute("""
+        SELECT o.updated_at FROM jd_live_advice a JOIN notification_outbox o
+          ON o.event_key IN ('live-advice:'||a.id, 'live-advice:'||a.id||':buy-resumed')
+        WHERE a.bank=? AND a.analyst=? AND a.id<? AND o.status='accepted'
+        UNION ALL
+        SELECT n.ts FROM jd_live_advice a JOIN alerts n ON n.key='live-advice:'||a.id
+          LEFT JOIN notification_outbox o ON o.event_key=n.key
+        WHERE a.bank=? AND a.analyst=? AND a.id<? AND n.delivered=1 AND o.event_key IS NULL
+        """, (bank, model, advice_id, bank, model, advice_id))
+    last = max((sent_at for row in rows if (sent_at := stamp(row[0])) is not None), default=None)
+    return last is not None and at - last >= NOTICE_INTERVAL
 
 
 def reasons(conn,model,bank,advice_id,created_at,value):
@@ -40,17 +56,19 @@ def reasons(conn,model,bank,advice_id,created_at,value):
     state=value.get('input_state') or {}
     current={k:number(state.get(k)) for k in THRESHOLDS}
     needed={k for k,v in current.items() if v is not None};baseline={}
-    if not needed:return result
-    for row in conn.execute(
-        'SELECT advice_json FROM jd_live_advice WHERE bank=? AND analyst=? AND id<? ORDER BY id DESC',
-        (bank,model,advice_id)):
-        old=json.loads(row[0])
-        if not eligible(old):continue
-        old_state=old.get('input_state') or {}
-        for key in needed-baseline.keys():
-            n=number(old_state.get(key))
-            if n is not None:baseline[key]=n
-        if needed<=baseline.keys():break
+    if needed:
+        for row in conn.execute(
+            'SELECT advice_json FROM jd_live_advice WHERE bank=? AND analyst=? AND id<? ORDER BY id DESC',
+            (bank,model,advice_id)):
+            old=json.loads(row[0])
+            if not eligible(old):continue
+            old_state=old.get('input_state') or {}
+            for key in needed-baseline.keys():
+                n=number(old_state.get(key))
+                if n is not None:baseline[key]=n
+            if needed<=baseline.keys():break
     if any(abs(current[k]-v)+1e-9>=THRESHOLDS[k] for k,v in baseline.items()):
         result.append('position_changed')
+    if not result and notice_interval_elapsed(conn,model,bank,advice_id,at):
+        result.append('two_hour_update')
     return result

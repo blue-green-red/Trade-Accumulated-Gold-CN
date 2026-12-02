@@ -4,12 +4,16 @@ param(
     [string]$Bank = 'zheshang',
     [switch]$EnableAI,
     [switch]$EnableAutoPrepare,
+    [switch]$EnableAutoLimitOrders,
     [switch]$EnableNotifications
 )
 
 $ErrorActionPreference = 'Stop'
 if ($EnableAutoPrepare -and !$EnableAI) {
     throw '-EnableAutoPrepare requires -EnableAI.'
+}
+if ($EnableAutoLimitOrders -and (!$EnableAI -or $EnableAutoPrepare)) {
+    throw '-EnableAutoLimitOrders requires -EnableAI and cannot be used with -EnableAutoPrepare.'
 }
 $repo = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $repo '.venv\Scripts\python.exe'
@@ -29,6 +33,7 @@ $env:GOLD_JD_LIVE_SOURCE = 'desktop'
 $env:GOLD_AI_TRADING_MODE = 'live_only'
 $env:GOLD_AI_ANALYSTS = if ($EnableAI) { 'codex' } else { 'none' }
 $env:GOLD_JD_DESKTOP_AUTO_PREPARE = if ($EnableAutoPrepare) { '1' } else { '0' }
+$env:GOLD_JD_DESKTOP_AUTO_LIMIT_ORDERS = if ($EnableAutoLimitOrders) { '1' } else { '0' }
 $env:GOLD_WEB_HOST = '127.0.0.1'
 $env:GOLD_WEB_PORT = '18080'
 $env:PYTHONUTF8 = '1'

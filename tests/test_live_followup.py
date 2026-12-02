@@ -67,7 +67,7 @@ class FollowupTests(unittest.TestCase):
         self.assertNotIn('position_pnl_cny',effect(src,850,'buy',10))
         self.assertEqual(effect(src,840,'sell',100)['position_pnl_cny'],-2336)
 
-    def test_notice_distinguishes_unsubmitted_protection_and_cost_pnl(self):
+    def test_notice_marks_protection_unsubmitted_and_keeps_cost_pnl_in_details(self):
         from monitor.jd_live_risk import annotate
         account={'bank':'zheshang','pending_orders':{'status':'fresh','records':[]},
                  'protection_state':{'status':'none'}}
@@ -75,9 +75,13 @@ class FollowupTests(unittest.TestCase):
             grams=100,price_cny=900,loss_price_cny=840)])
         annotate(value,{**source(),'average_cost_cny':860})
         text=body(account,{'id':1,'expires_at':(fixtures.NOW+timedelta(hours=1)).isoformat()},value)
-        self.assertIn('未发现已挂组合止盈止损单',text)
-        self.assertIn('本笔扣费盈亏：-2336.00元',text)
-        self.assertIn('整户相对分析时估值变化：-6972.00元',text)
+        self.assertIn('目前没有已挂止盈止损单',text)
+        self.assertIn('建议预挂（尚未提交京东）',text)
+        stop=value['suggested_orders'][0]['account_effects']['stop_loss']
+        self.assertEqual(stop['position_pnl_cny'],-2336)
+        self.assertEqual(stop['account_change_cny'],-6972)
+        self.assertNotIn('本笔扣费盈亏',text)
+        self.assertNotIn('整户相对分析时估值变化',text)
         self.assertNotIn('已生效',text)
         self.assertEqual(self.f.s.conn.execute('SELECT COUNT(*) FROM jd_live_orders').fetchone()[0],0)
 

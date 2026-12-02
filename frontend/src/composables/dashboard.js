@@ -410,25 +410,25 @@ export async function refreshLive() {
   });
 }
 
-export async function openDesktopReview(bank, action) {
+export async function openDesktopReview(bank, action, details = {}) {
   let result;
   await runAction("desktop-review", async () => {
-    const signal = AbortSignal.timeout(40000);
+    const signal = AbortSignal.timeout(action.startsWith("confirm_") ? 60000 : 40000);
     const { value } = await requestJSON("/api/desktop-review", {
       method: "POST",
-      body: { bank, action },
+      body: { bank, action, ...details },
       signal,
     });
     const url = "/api/desktop-review?id=" + encodeURIComponent(value.id);
     while (!signal.aborted) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const { value: status } = await requestJSON(url, { signal });
-      if (status.status === "opened") {
+      if (["opened", "prepared", "confirmation_requested"].includes(status.status)) {
         result = status;
         return;
       }
       if (status.status === "unverified")
-        throw new Error("未能确认页面已打开。请在京东返回对应银行的积存金首页后重试。");
+        throw new Error(status.message || "未能确认页面已打开。请在京东返回对应银行的积存金首页后重试。");
       if (status.status === "expired") break;
     }
     throw new Error("打开请求已超时，请检查京东客户端和本地连接层。");

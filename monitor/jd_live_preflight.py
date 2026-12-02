@@ -3,12 +3,12 @@ from datetime import datetime, timezone
 import time
 
 from .jd_live_readonly import ELECTRONIC_ACCOUNT_SOURCES, accounts, age
-from .jd_live_sync import request_refresh
+from .jd_live_sync import DESKTOP_DRAFT_WAIT, request_refresh
 
 MAX_INPUT_AGE = 120
 WAIT_SECONDS = 45
 RETRY_SECONDS = 300
-TERMINAL = {'completed', 'login_required', 'unavailable', 'waiting_for_resources'}
+TERMINAL = {'completed', 'partial', 'login_required', 'unavailable', 'waiting_for_resources'}
 
 
 def missing_inputs(conn, now=None, *, include_buy_rule=False):
@@ -89,7 +89,10 @@ def prepare(store, wait_seconds=WAIT_SECONDS):
             return finish('degraded' if required_inputs(missing) else 'ready', requested_at=requested)
         if time.monotonic() - started >= wait_seconds:
             missing=missing_inputs(store.conn, include_buy_rule=True)
-            collecting=sync.get('status')=='running' and age(sync.get('at'),datetime.now(timezone.utc))<300
+            now = datetime.now(timezone.utc)
+            collecting = sync.get('status') == 'running' and age(sync.get('at'), now) < 300
+            draft_wait = sync.get('status') == DESKTOP_DRAFT_WAIT and -90 < age(sync.get('blocked_until'), now) < 0
+            collecting = collecting or draft_wait
             status='deferred' if collecting else 'degraded' if required_inputs(missing) else 'ready'
             return finish(status, can_analyze=not collecting, requested_at=requested)
         time.sleep(min(1, max(.01, wait_seconds - (time.monotonic() - started))))

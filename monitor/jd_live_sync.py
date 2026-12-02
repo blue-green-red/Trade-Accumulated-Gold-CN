@@ -1,6 +1,6 @@
 """Read-only account collection and local desktop navigation."""
 import asyncio
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 import json
 import logging
 import os
@@ -18,6 +18,8 @@ from .jd_live_readonly import PRODUCTS,enabled_banks,ensure_schema,parse_account
 from .store import Store
 
 log = logging.getLogger(__name__)
+DESKTOP_DRAFT_WAIT = 'waiting_for_desktop_form'
+DESKTOP_PANEL_RETRY_SECONDS = 120
 ROOT=Path(__file__).resolve().parents[1]
 PROFILE=ROOT/'monitor/data/jd-remote-browser/chrome-profile'
 QUERY_PATHS={
@@ -328,20 +330,34 @@ def run(once=False):
     client = ReadonlyClient() if source == 'web' else None
     desktop = None
     prefill = None
+    auto_orders = None
     next_prefill = 0
+    refresh_after_order = False
+    panel_failures = 0
+    next_panel_retry = None
     interval=max(60,float(os.environ.get('GOLD_JD_LIVE_REFRESH_SECONDS','300')))
     intervals={'quote':max(60,float(os.environ.get('GOLD_JD_LIVE_QUOTE_SECONDS','60'))),
                'core':interval,'orders':interval,'history':max(interval,float(os.environ.get('GOLD_JD_LIVE_HISTORY_SECONDS','1800')))}
     if source == 'desktop':
-        from .jd_desktop import DesktopReader, UI_READ_ERRORS, process_review, retry_ui, sync_desktop
+        from .jd_desktop import DesktopReader, UI_READ_ERRORS, process_review, review_state, retry_ui, sync_desktop
+        from .jd_desktop_auto_orders import MUTATION_PREFIX, STATE_KEY as AUTO_STATE, arm as arm_auto, poll as poll_auto
         from .jd_desktop_prefill import STATE_KEY as PREFILL_STATE, arm as arm_prefill, poll as poll_prefill
         interval = max(15, float(os.environ.get('GOLD_JD_DESKTOP_SECONDS', '60')))
-        intervals = {'core': interval, 'orders': max(interval, 300)}
+        intervals = {'core': interval}
+        if not once and store.get_state('jd_live_refresh', {}).get('status') in ('partial', 'unavailable'):
+            next_panel_retry = time.monotonic()
         if not once and settings.ai_trading_mode == 'live_only' and 'codex' in settings.ai_analysts:
-            if os.environ.get('GOLD_JD_DESKTOP_AUTO_PREPARE') == '1':
+            if settings.jd_desktop_auto_limit_orders:
+                auto_orders = arm_auto(store)
+                refresh_after_order = any(
+                    (mutation := store.get_state(MUTATION_PREFIX + bank)) and not mutation.get('verified_at')
+                    for bank in enabled_banks(store.conn))
+            elif os.environ.get('GOLD_JD_DESKTOP_AUTO_PREPARE') == '1':
                 prefill = arm_prefill(store)
         if not once and prefill is None and store.get_state(PREFILL_STATE):
             store.set_state(PREFILL_STATE, {})
+        if not once and auto_orders is None and store.get_state(AUTO_STATE):
+            store.set_state(AUTO_STATE, {})
     due_at={k:0 for k in intervals};last_request=None;stopping=False;failures=0;was_open=None
     def stop(*_):
         nonlocal stopping
@@ -349,18 +365,53 @@ def run(once=False):
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     try:
         while not stopping:
-            if desktop is not None and not once and process_review(store.conn, desktop):
+            if desktop is not None and not once and process_review(
+                    store.conn, desktop, auto_limit_orders=auto_orders is not None,
+                    armed_at=auto_orders["armed_at"] if auto_orders is not None else None):
+                refresh_after_order |= bool(review_state(store.conn).get('refresh_required'))
                 time.sleep(2)
                 continue
-            if desktop is not None and prefill is not None and time.monotonic() >= next_prefill:
-                try:
-                    poll_prefill(store, desktop, prefill)
-                except sqlite3.Error:
-                    log.exception("Desktop prefill could not read or persist state")
-                next_prefill = time.monotonic() + 5
             request=store.get_state('jd_live_refresh',{});wanted=request.get('requested_at')
-            manual=wanted and wanted!=last_request
-            groups=set(request.get('components') or intervals) if manual else {k for k in intervals if time.monotonic()>=due_at[k]}
+            if desktop is not None and not once:
+                from .jd_live_readonly import age
+                draft = review_state(store.conn)
+                started_at = draft.get('finished_at') or draft.get('started_at')
+                now = datetime.now(timezone.utc)
+                if (draft.get('status') in ('prepared', 'confirmation_requested')
+                        and not draft.get('returned_home')
+                        and 0 <= age(started_at, now) < 90):
+                    if request.get('status') == 'queued':
+                        blocked_until = (datetime.fromisoformat(started_at) + timedelta(seconds=90)).isoformat()
+                        if store.get_state('jd_live_sync_status', {}).get('blocked_until') != blocked_until:
+                            store.set_state('jd_live_sync_status', {'source': source, 'status': DESKTOP_DRAFT_WAIT,
+                                'at': now.isoformat(), 'blocked_until': blocked_until,
+                                'interval_seconds': interval, 'intervals': intervals})
+                    time.sleep(2)
+                    continue
+            if (desktop is not None and (prefill is not None or auto_orders is not None)
+                    and not refresh_after_order and time.monotonic() >= next_prefill):
+                try:
+                    if auto_orders is not None:
+                        poll_auto(store, desktop, auto_orders)
+                    else:
+                        poll_prefill(store, desktop, prefill)
+                except sqlite3.Error:
+                    log.exception("Desktop order worker could not read or persist state")
+                next_prefill = time.monotonic() + 5
+            if next_panel_retry is not None and time.monotonic() >= next_panel_retry:
+                request = request_refresh(store.conn, components=('core', 'quote', 'orders'), source='recovery')
+                wanted = request.get('requested_at')
+                next_panel_retry = time.monotonic() + 30
+            manual=wanted and wanted!=last_request and (source!='desktop' or request.get('status')=='queued')
+            if manual:
+                groups = set(request.get('components') or (('core', 'orders') if source == 'desktop' else intervals))
+            else:
+                groups = {k for k in intervals if time.monotonic()>=due_at[k]}
+            if source == 'desktop' and once:
+                groups.add('orders')
+            if refresh_after_order:
+                groups.update(('core', 'orders'))
+                refresh_after_order = False
             from .trading_hours import trading_session
             opened=trading_session()['is_open']
             if source == 'web' and opened and was_open is False:groups.update(('core','orders','quote'))
@@ -377,8 +428,8 @@ def run(once=False):
                     if source == 'desktop':
                         if desktop is None:
                             desktop = retry_ui(DesktopReader, '连接初始化')
-                        status = sync_desktop(store, desktop, refresh_panels=manual or 'orders' in groups)
-                        if status == 'completed':
+                        status = sync_desktop(store, desktop, refresh_panels='orders' in groups)
+                        if status in ('completed', 'partial'):
                             review_after_sync(store)
                     else:
                         status=sync_once(store,client,groups)
@@ -397,6 +448,12 @@ def run(once=False):
                 store.set_state('jd_live_sync_status',{**sync_info,'status':status,'at':datetime.now(timezone.utc).isoformat()})
                 if manual and store.get_state('jd_live_refresh',{}).get('requested_at')==wanted:
                     store.set_state('jd_live_refresh',{**request,'status':status,'finished_at':datetime.now(timezone.utc).isoformat()})
+                if source == 'desktop' and 'orders' in groups:
+                    panel_failures = 0 if status == 'completed' else panel_failures + 1
+                    next_panel_retry = (
+                        time.monotonic() + min(600, DESKTOP_PANEL_RETRY_SECONDS * 2 ** min(panel_failures - 1, 3))
+                        if panel_failures else None
+                    )
                 for kind in groups.intersection(intervals):due_at[kind]=time.monotonic()+(60 if status=='waiting_for_resources' else intervals[kind] if source == 'desktop' or trading_session()['is_open'] or manual else max(1800,intervals[kind]))
                 if failures and source == 'web':
                     retry_delay=min(1800,300*2**min(failures-1,3))

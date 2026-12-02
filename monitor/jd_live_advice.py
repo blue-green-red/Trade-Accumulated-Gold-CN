@@ -3,7 +3,7 @@ import json
 from datetime import datetime,timedelta,timezone
 from typing import Literal,Optional
 from pydantic import BaseModel,Field
-from .jd_live_proposals import SuggestedOrder,validate_proposals,proposal_signature
+from .jd_live_proposals import MAX_PENDING_CONDITIONAL_ORDERS,SuggestedOrder,validate_proposals,proposal_signature
 from .jd_live_semantics import (immediate_signature, live_notification_parts, management_signature,
                                 minimum_buy_checks, notification_parts, retest_buy_waiting)
 from .jd_live_entry import LimitBuyReview
@@ -11,12 +11,13 @@ from .jd_live_entry_band import EntryBand, validate_entry_band
 from .jd_live_exit_comparison import ExitCases, exit_comparison
 from .jd_live_horizon import DAILY_TRADE_HORIZON_PATTERN, TRADE_HORIZON_PATTERN
 from .jd_live_path import PositionPath
+from .jd_order_types import ORDER_LABELS
 
 class AdviceReassessment(BaseModel):
     change_summary:str=Field(min_length=1,max_length=120,description='相对上一轮的新增事实；无实质变化直说，不重复余额')
     thesis_status:Literal['new','valid','weakened','invalidated']
     thesis:str=Field(min_length=1,max_length=180,description='说明最可能的走势、使判断改变的证据及备选情景。观望时也写。')
-    price_basis:str=Field(min_length=1,max_length=1200,description='写预判覆盖的交易日、目标区间的推导和可证伪条件。标明报价品种，有费后测算时单列保守回补价和退出价。')
+    price_basis:str=Field(min_length=1,max_length=1200,description='约200字，说明报价品种、交易日范围、目标及退出价的推导与失效依据；测算另列保守回补价。完整句收尾。')
 
 class ReplacementOrder(BaseModel):
     grams:Optional[float]=Field(default=None,gt=0,allow_inf_nan=False)
@@ -75,7 +76,7 @@ class LiveAdvice(BaseModel):
     immediate_buy_case:Optional[ImmediateBuyCase]=Field(default=None,description='即时buy必填；其余填null。价位依据写入reassessment')
     entry_band:Optional[EntryBand]=Field(default=None,description='即时buy的授权买入区间和最低费后空间；其余填null')
     valid_for_minutes:Optional[int]=Field(default=None,ge=1,strict=True,description='通常填null，表示不按固定时间到期。仅有明确时间边界时填写距发布的正整数分钟数。')
-    reason:str=Field(max_length=1600,description='约300–400字。先比较同情景的每克扣费空间；定量时说明整仓影响。给出取舍依据，省去已列余额、委托参数和价位推导。')
+    reason:str=Field(max_length=1600,description='只写本轮动作与克重的取舍，比较同情景每克扣费空间和整仓影响；不复述余额、委托参数或价位推导。')
     risk_note:str=Field(max_length=800,description='一句说明会改变本轮建议的风险')
     reassessment:Optional[AdviceReassessment]=None
     position_path:Optional[PositionPath]=Field(default=None,description='新分析填写建仓与退出的关联；无有效账户时null，复用下跌情景，不重复算式')
@@ -83,7 +84,7 @@ class LiveAdvice(BaseModel):
     exit_cases:Optional[ExitCases]=Field(default=None,description='有可比较的现仓兑现机会时，给部分兑现克重、上涨延续和利润回吐价；无可靠情景填null')
     limit_buy_reviews:list[LimitBuyReview]=Field(default_factory=list,max_length=2,description='新版独立评估低位提前买入方案；无可靠候选也说明具体缺口，未知参数null，不强制买入')
     suggested_orders:list[SuggestedOrder]=Field(default_factory=list,max_length=2,description='本轮适合提前设置的条件单建议；互相独立、同时预留资金和克数。无合适机会填[]，不表示已挂单')
-    order_management:list[OrderManagement]=Field(default_factory=list,max_length=5,description='对输入可见的已有挂单逐单给keep/cancel/replace建议，绝不直接执行')
+    order_management:list[OrderManagement]=Field(default_factory=list,max_length=5,description='对输入可见的已有挂单逐单给keep/cancel/replace建议，cancel须引用确切的order_key')
     review_conditions:list[PriceReviewCondition]=Field(default_factory=list,max_length=4,description='用本银行报价触发AI复评；区间买入观察由程序另计时，其他条件沿用建议期限')
 
 class LiveAdviceSet(BaseModel):
@@ -112,17 +113,40 @@ ACCOUNT_HORIZON = "按日线制定波段策略，自选交易日数，机会少�
 ACCOUNT_INPUT_RULES="""- 逐户核对本轮双边报价、余额、持仓、卖费、挂单与风险预算。
 - 用query_market_history自选起止时间。先查已完成的黄金9999日K推演波段，再用浙商当天分时核对执行。核算当前成交用本行实时双边价和费率。"""
 
-ACCOUNT_STRATEGY_RULES="""1. 核对数据和现仓风险。触发后用最新本行买卖价复评。失守时暂停加仓，优先处理现仓和旧挂单。
-2. 自行推导目标价。日线修复即可成为波段机会。用日K波动和驱动推导基准区间、交易日数与失效条件，观望也写在price_basis。黄金9999目标价可直接视为浙商情景卖价，按同一元/克数值，无需换算。证据支持时可估出采样范围之外的目标。
-3. 核算费后空间。用独立推导的本行基准卖价计算入场收益，弱反弹只作压力测算。现金扣待买单占用，整仓风险计现仓、待单及新增仓的退出损失，考虑跳空。
-4. 决定首笔规模。participate账户若日线逻辑成立、基准费后为正、退出明确且整仓损失可控，默认建议现价买入；现价不划算而低位方案成立时，建议提前挂限价单。可在趋势完全确认前建仓，首笔可以是大仓。按把握和损失预算定克重。balanced均衡比较，wait在证据分歧时偏等待。
-5. 给出动作或复评。弱反弹不回本可降低仓位，单独不能否决入场。观望须指出会改变动作的具体反证或执行缺口，并说明可能错过的空间。改判、成交或后续加仓按新快照判断。
-- 防踏空看浅回调、突破和回踩。止亏看失效和分批边界。止盈与防卖飞比较继续持有、部分兑现和退出。"""
+ACCOUNT_ENTRY_MANUAL = (
+    "participate账户若日线逻辑成立、基准费后为正、退出明确且整仓损失可控，默认建议现价买入；"
+    "现价不划算而低位方案成立时，建议提前挂限价单。"
+)
+ACCOUNT_ENTRY_DESKTOP = (
+    "participate账户若日线逻辑成立、基准费后为正、退出明确且整仓损失可控，先比较现买和有承接依据的浅回调。"
+    "浅回调价本身足以入场时，优先给可立即挂出的限价买单，即使现价也值得买。"
+    "仅适合现价时给即时买入建议；若买入取决于企稳或收回关键价位，先给复评条件，信号确认后再给买单。"
+)
+ACCOUNT_EXIT_MANUAL = "失效时明确人工减仓、退出或复评。"
+ACCOUNT_EXIT_DESKTOP = "失效价和减仓克重明确时提前挂止损单。同一批克重的止盈、止损均明确时优先用组合单。仍需信号时给复评，已越过触发价时按新价复评。"
 
-ACCOUNT_OUTPUT_RULES="""- 只给启用账户人工建议。无输入填null，数据过期填wait。trade_horizon用交易日数；无交易路径填null，仍给市场预判。
+_ACCOUNT_STRATEGY_RULES="""1. 核对数据和现仓风险。触发后用最新本行买卖价复评。失守时暂停加仓，优先处理现仓和旧挂单。
+2. 自行推导目标价。日线修复即可成为波段机会。用日K波动和驱动推导基准区间、交易日数与失效条件，观望也写在price_basis。黄金9999目标价可直接视为浙商情景卖价，按同一元/克数值，无需换算。证据支持时可估出采样范围之外的目标。
+3. 核算费后空间。独立推导本行基准卖价，比较继续持有与新增仓在基准、弱反弹和失效退出时的费后结果。现金扣待买单占用，整仓风险计现仓、待单及新增仓的退出损失，考虑跳空。
+4. 决定首笔规模。{entry_rule}可在趋势完全确认前建仓，首笔可以是大仓。按把握和损失预算定克重。balanced均衡比较，wait在证据分歧时偏等待。
+5. 给出动作或复评。弱反弹不回本可降低仓位，单独不能否决入场。观望须指出会改变动作的具体反证或执行缺口，并说明可能错过的空间。按新快照复评。再次加仓须说明上一笔成交后，什么新证据让加仓优于继续持有。
+- 防踏空看浅回调、突破和回踩。止盈比较续持和部分兑现。到价即可兑现且可卖量已核实，给限价卖单。{exit_rule}"""
+
+ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_MANUAL, exit_rule=ACCOUNT_EXIT_MANUAL)
+DESKTOP_ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_DESKTOP, exit_rule=ACCOUNT_EXIT_DESKTOP)
+
+ACCOUNT_OUTPUT_RULES="""- 只给启用账户提供建议。无输入填null，数据过期填wait。trade_horizon用交易日数；无交易路径填null，仍给市场预判。
 - 即时buy填写immediate_buy_case及entry_band。用区间上限核算费用、预算和风险，price_condition填none、price_cny填null。
 - 低位可提前挂买时用基准目标填写limit_buy_reviews及匹配的suggested_orders。否则给上涨或回调复评条件，超原买价上限按新双边重估。
 - valid_for_minutes通常填null；具体有效期由明确事件决定。达到保护边界或关键假设失效时可当天退出。"""
+
+DESKTOP_ORDER_OUTPUT_RULES = f"""- 自动挂单用 suggested_orders，按京东「1日」填 expires_at。同一批次选择挂单时，主动作填 wait 或 hold。
+- 支持自动提单：{'、'.join(f'{kind}（{label}）' for kind, label in ORDER_LABELS.items())}，均按价格和克重执行。
+- 五类合计每户最多{MAX_PENDING_CONDITIONAL_ORDERS}笔待成交单，组合单和部分成交单各占一笔。名额以已核实明细为准。
+- 买入用 limit_buy，触发价低于本行买价，与 limit_buy_reviews 中 recommend 的价格、克重、截止一致，填写日线交易周期。
+- limit_sell 高于当前卖价；take_profit 的 price_cny 同样高于当前卖价。stop_loss 的 price_cny 低于当前卖价。三者填 loss_price_cny=null。
+- take_profit_stop_loss 的 price_cny 为止盈价，loss_price_cny 为止损价，须满足止损价＜当前卖价＜止盈价；任一触发只卖同一份 grams，克重只占用一次。所有止损腿引用同价且选卖出的下跌失效或风控情景；卖单合计核对可卖克重，禁止重复占用。
+- 每轮先按最新行情独立确定价位、克重和类型，再逐笔核对旧单；不同则优先撤旧换新，不等原依据失效，一致才 keep。撤单用 order_management 的 action=cancel 和 pending_orders 的确切 order_key，说明新旧方案差异。核实撤单并刷新账户后，重新分析再提新单。即时买卖和 replace 不自动执行。"""
 
 PROMPT="\n" + "\n".join(("真实账户规则（live_readonly_accounts）", ACCOUNT_HORIZON,
                          ACCOUNT_INPUT_RULES, ACCOUNT_STRATEGY_RULES, ACCOUNT_OUTPUT_RULES))
@@ -314,7 +338,12 @@ def notification_events(conn,analyst,view_id,*,now=None,selected_bank=None,inclu
         elif proposal_notice:
             action='条件单建议' if value.get('suggested_orders') else '条件单方案更新'
         elif notice_reasons and value['action'] in ('hold','wait'):
-            action='仓位变化复评' if 'position_changed' in notice_reasons else '当日首次评估'
+            if 'position_changed' in notice_reasons:
+                action='仓位变化复评'
+            elif 'two_hour_update' in notice_reasons:
+                action='定期复评'
+            else:
+                action='当日首次评估'
         if value['action'] in ('buy','sell') and (order_notice or proposal_notice):
             action={'buy':'买入建议','sell':'卖出建议'}[value['action']]+'＋'+action
         if value['action'] in ('hold','wait') and action not in ('持有','观望') and not value.get('immediate_buy_paused'):

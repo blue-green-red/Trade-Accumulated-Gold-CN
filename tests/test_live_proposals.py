@@ -82,6 +82,21 @@ class LiveProposalTests(unittest.TestCase):
         self.saved(self.value(action='buy',grams=None,suggested_orders=[self.proposal(kind='limit_buy',grams=2,price_cny=840)]))
         self.assertTrue(any('即时买入预算未明确' in x for x in self.latest()['checks']))
 
+    def test_condition_orders_share_capacity_with_partially_filled_orders(self):
+        old = {'order_key': 'b'*24, 'kind': 'limit_buy', 'action': 'buy', 'status': 'partially_filled',
+               'grams': 2, 'filled_grams': 1, 'price_cny': 840, 'price_condition': 'at_or_below',
+               'expires_at': (NOW + timedelta(days=1)).isoformat()}
+        self.data['pending_orders'].update(records=[old], total_count=1)
+        self.data['pending_order_count'] = 1
+        self.snapshot()
+        cancel = {'order_key': old['order_key'], 'action': 'cancel', 'reason': '已有订单需要替换。'}
+        sell = self.proposal(grams=2)
+        buy = self.proposal(kind='limit_buy', grams=2, price_cny=835)
+        self.saved(self.value(order_management=[cancel], suggested_orders=[sell, buy]))
+        first, second = self.latest()['suggested_orders']
+        self.assertEqual(first['checks'], [])
+        self.assertTrue(any('条件单上限' in check for check in second['checks']))
+
     def test_configured_buy_floor_stops_small_advice_without_rounding_or_limiting_sells(self):
         from monitor.jd_live_readonly import BUY_MINIMUMS_KEY
         buy = self.value(action='buy', grams=3, price_condition='at_or_below', price_cny=850, suggested_orders=[])

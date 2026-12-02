@@ -152,6 +152,38 @@ class MilestoneNotificationTests(unittest.TestCase):
         self.assertEqual(self.events(self.saved()),[])
         dispatch(self.s,self.n,[]);self.n.send.assert_not_called()
 
+    def test_unchanged_advice_can_notify_two_hours_after_provider_acceptance(self):
+        self.now = NOW
+        self.data['quote']['quoted_at'] = self.now.isoformat()
+        self.data['component_times']['pending_orders'] = self.now.isoformat()
+        self.snapshot()
+        set_subscription(self.s.conn, 'codex:live_zheshang', True)
+        view = self.saved()
+        accepted_at = self.now + timedelta(seconds=61)
+        dispatch(self.s, self.n, notification_events(self.s.conn, 'codex', view, now=self.now), accepted_at)
+        self.n.send.assert_called_once()
+
+        def followup(at):
+            self.now = at
+            self.data['quote']['quoted_at'] = at.isoformat()
+            self.data['component_times']['pending_orders'] = at.isoformat()
+            self.snapshot()
+            view = self.saved()
+            return notification_events(self.s.conn, 'codex', view, now=at)
+
+        boundary = accepted_at + timedelta(hours=2)
+        self.assertEqual(followup(boundary-timedelta(seconds=1)), [])
+        self.s.conn.close()
+        self.s = Store(self.path)
+        events = followup(boundary)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['notification_reasons'], ['two_hour_update'])
+        self.assertIn('持有·定期复评', events[0]['title'])
+        dispatch(self.s, self.n, events, boundary)
+        dispatch(self.s, self.n, [], boundary+timedelta(minutes=1))
+        self.assertEqual(self.n.send.call_count, 2)
+        self.assertEqual(followup(boundary+timedelta(minutes=1)), [])
+
     def test_quote_only_snapshot_revision_is_not_a_position_reminder(self):
         self.saved()
         self.data['quote'].update(buy_price_cny=851,sell_price_cny=851);self.snapshot()

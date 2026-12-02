@@ -24,13 +24,16 @@ def parse_order(raw,bank):
     opt=lambda k:number(raw[k],True) if raw.get(k) is not None else None
     filled=opt('filledGram')
     grams=opt('orderGram')
+    price,loss=opt('orderPrice'),opt('lossPrice')
+    stop_only=rule==3 and not price and bool(loss)
+    profit_only=rule==3 and bool(price) and not loss
     if status=='pending' and filled is not None and grams and 0<filled<grams:status='partially_filled'
     return {'order_key':hashlib.sha256((bank+':'+uuid).encode()).hexdigest()[:24],
             'action':'buy' if rule==1 else 'sell' if rule in (2,3) else 'unknown',
-            'kind':{1:'limit_buy',2:'limit_sell',3:'take_profit_stop_loss'}.get(rule,'unknown'),
+            'kind':'stop_loss' if stop_only else 'take_profit' if profit_only else {1:'limit_buy',2:'limit_sell',3:'take_profit_stop_loss'}.get(rule,'unknown'),
             'status':status,'grams':grams,'filled_grams':filled,
-            'price_cny':opt('orderPrice'),'loss_price_cny':opt('lossPrice'),
-            'price_condition':'at_or_below' if rule==1 else 'at_or_above' if rule==2 else 'none',
+            'price_cny':loss if stop_only else price,'loss_price_cny':None if stop_only or profit_only else loss,
+            'price_condition':'at_or_below' if rule==1 or stop_only else 'at_or_above' if rule==2 or profit_only else 'none',
             'created_at':vendor_time(raw.get('createdTime')),
             'expires_at':vendor_time(raw.get('ruleDeadLineTime') or raw.get('deadLineTime')),
             'modified_at':vendor_time(raw.get('modifiedTime')),
@@ -134,5 +137,5 @@ def proposal_progress(proposal,created_at,orders,valid_for_minutes=240):
         valid_for_minutes=min(valid_for_minutes,order_minutes) if valid_for_minutes is not None else order_minutes
     kind=proposal['kind']
     return progress({**proposal,'action':'buy' if kind=='limit_buy' else 'sell',
-                     'price_condition':'at_or_below' if kind=='limit_buy' else 'at_or_above' if kind=='limit_sell' else 'none',
+                     'price_condition':'at_or_below' if kind in ('limit_buy','stop_loss') else 'at_or_above' if kind in ('limit_sell','take_profit') else 'none',
                      'valid_for_minutes':valid_for_minutes},created_at,orders)

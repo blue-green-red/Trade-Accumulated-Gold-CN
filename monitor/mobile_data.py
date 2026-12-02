@@ -96,10 +96,24 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
             result['live_readonly_sync']=get_state(conn,'jd_live_sync_status') or {}
             result['live_readonly_refresh']=get_state(conn,'jd_live_refresh') or {}
             if getattr(settings, 'jd_live_source', 'web') == 'desktop':
+                from .jd_desktop_auto_orders import MUTATION_PREFIX, STATE_KEY as AUTO_ORDER_STATE
                 from .jd_desktop_prefill import STATE_KEY
                 prefill = get_state(conn, STATE_KEY) or {}
                 if prefill.get('armed_at'):
                     result['desktop_prefill'] = prefill.get('banks', {}).get(bank) or {'status': 'watching'}
+                auto_orders = get_state(conn, AUTO_ORDER_STATE) or {}
+                if auto_orders.get('armed_at'):
+                    status = dict(auto_orders.get('banks', {}).get(bank) or {'status': 'watching'})
+                    mutation = get_state(conn, MUTATION_PREFIX + bank) or {}
+                    if mutation.get('verification_result') == 'observed_in_waiting_list' and mutation.get('verified_at'):
+                        plan = mutation['plan']
+                        status['last_verified_submission'] = {
+                            'kind': plan['kind'], 'price_cny': float(plan['price']), 'grams': float(plan['grams']),
+                            'verified_at': mutation['verified_at'],
+                        }
+                        if plan.get('loss_price'):
+                            status['last_verified_submission']['loss_price_cny'] = float(plan['loss_price'])
+                    result['desktop_auto_orders'] = status
             return True
         if view.startswith('simulation/'):
             key=view.removeprefix('simulation/')

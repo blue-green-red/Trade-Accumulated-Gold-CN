@@ -40,13 +40,16 @@ class LiveOnlyTests(unittest.TestCase):
         info=before_output.split('# 信息输入')[1].split('# 交易策略')[0]
         self.assertIn('本轮时钟取输入的now_bj，缺失时取snapshot_at',info)
         self.assertIn('历史回放也按快照当时判断',info)
-        for strategy in ('防踏空','防卖飞','止亏','止盈'):
-            self.assertIn(strategy,before_output)
         strategy_section=before_output.split('# 交易策略')[1]
+        self.assertIn('防踏空看浅回调、突破和回踩',strategy_section)
+        self.assertIn('止盈比较续持和部分兑现',strategy_section)
+        self.assertIn('到价即可兑现且可卖量已核实，给限价卖单',strategy_section)
+        self.assertIn('失效时明确人工减仓、退出或复评',strategy_section)
         self.assertIn('自行推导目标价',strategy_section)
         self.assertIn('可估出采样范围之外的目标',strategy_section)
         self.assertIn('推导基准区间、交易日数与失效条件，观望也写在price_basis',strategy_section)
-        self.assertIn('用独立推导的本行基准卖价计算入场收益，弱反弹只作压力测算',strategy_section)
+        self.assertIn('独立推导本行基准卖价，比较继续持有与新增仓在基准、弱反弹和失效退出时的费后结果',strategy_section)
+        self.assertIn('再次加仓须说明上一笔成交后，什么新证据让加仓优于继续持有',strategy_section)
         stages=('核对数据和现仓风险','自行推导目标价','核算费后空间','决定首笔规模','给出动作或复评')
         offsets=[strategy_section.index(stage) for stage in stages]
         self.assertEqual(offsets, sorted(offsets))
@@ -90,6 +93,31 @@ class LiveOnlyTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             DailyLiveAdvice.model_validate({**value, 'reassessment': None})
         self.assertEqual(LiveAdvice.model_validate({**value, 'trade_horizon': '2h'}).trade_horizon, '2h')
+
+    def test_desktop_automation_prioritizes_executable_limit_buy_without_duplicate_exposure(self):
+        analyst = AIAnalyst.__new__(AIAnalyst)
+        analyst.settings = replace(self.settings, jd_live_source="desktop", jd_desktop_auto_limit_orders=True)
+        context = {"now_bj": "2026-11-26 21:30", "live_readonly_accounts": {"accounts": {"zheshang": {"status": "fresh"}}}}
+        prompt = analyst.analysis_system(context)
+        self.assertIn("优先给可立即挂出的限价买单，即使现价也值得买", prompt)
+        self.assertIn("若买入取决于企稳或收回关键价位，先给复评条件，信号确认后再给买单", prompt)
+        self.assertIn("recommend 的价格、克重、截止一致", prompt)
+        self.assertIn("同一批次选择挂单时，主动作填 wait 或 hold", prompt)
+        self.assertIn("limit_sell 高于当前卖价", prompt)
+        self.assertIn("stop_loss 的 price_cny 低于当前卖价", prompt)
+        self.assertIn("take_profit（止盈卖出）", prompt)
+        self.assertIn("take_profit_stop_loss（止盈止损卖出）", prompt)
+        self.assertIn("任一触发只卖同一份 grams，克重只占用一次", prompt)
+        self.assertIn("即时买卖和 replace 不自动执行", prompt)
+        self.assertIn("失效价和减仓克重明确时提前挂止损单", prompt)
+        self.assertIn("action=cancel 和 pending_orders 的确切 order_key", prompt)
+        self.assertIn("2026-11-27T23:59:59+08:00", prompt)
+        self.assertNotIn("默认建议现价买入", prompt)
+
+        analyst.settings = replace(analyst.settings, jd_desktop_auto_limit_orders=False)
+        manual = analyst.analysis_system(context)
+        self.assertIn("默认建议现价买入", manual)
+        self.assertNotIn("2026-11-27T23:59:59+08:00", manual)
 
     def test_live_model_input_keeps_current_quotes_and_omits_legacy_market_series(self):
         old_market_series = ('jd_daily_samples', 'daily_trend_reference', 'daily_indicators', 'signals_tradingview')

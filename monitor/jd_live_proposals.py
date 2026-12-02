@@ -1,16 +1,28 @@
 """Conditional-order drafts for manual confirmation; never calls a trading endpoint."""
 import json
-from typing import Literal,Optional
+from typing import Optional
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel,Field
 from .jd_live_conditions import stamp
 from .trade_costs import number
+from .jd_order_types import OrderKind
+
+MAX_PENDING_CONDITIONAL_ORDERS = 2
+ORDER_CAPACITY_MESSAGE = f'待成交条件单上限为{MAX_PENDING_CONDITIONAL_ORDERS}笔。名额不足时，须先核实已有委托已撤销、成交或到期。'
+
+
+def remaining_order_slots(pending):
+    observed = sum(order.get('status') in ('pending', 'partially_filled') for order in pending.get('records', []))
+    total = pending.get('total_count')
+    if type(total) is int:
+        observed = max(observed, total)
+    return max(0, MAX_PENDING_CONDITIONAL_ORDERS - observed)
 
 
 class SuggestedOrder(BaseModel):
-    kind:Literal['limit_buy','limit_sell','take_profit_stop_loss']
+    kind:OrderKind
     grams:float=Field(gt=0,allow_inf_nan=False)
-    price_cny:float=Field(gt=0,allow_inf_nan=False,description='限价买入上限、限价卖出下限或组合单止盈价，元/克')
+    price_cny:float=Field(gt=0,allow_inf_nan=False,description='限价买入上限、限价卖出下限、独立止盈/止损触发价或组合单止盈价，元/克')
     loss_price_cny:Optional[float]=Field(default=None,gt=0,allow_inf_nan=False,description='仅组合止盈止损单填写止损价，其余null')
     expires_at:str=Field(max_length=40,description='含时区的ISO8601条件单截止时间，独立于建议有效期')
     reason:str=Field(min_length=1,max_length=240,description='价位来源/假设及该数量的作用，避免重复市场摘要')
@@ -34,7 +46,10 @@ def marketable_check(order, quote):
     sell = number(quote.get('sell_price_cny'))
     if sell is None:
         return None
-    if order['kind']=='take_profit_stop_loss':
+    if order['kind']=='stop_loss':
+        if sell<=target:
+            return '当前已满足止损条件，需按最新报价复评'
+    elif order['kind']=='take_profit_stop_loss':
         loss = number(order.get('loss_price_cny'))
         if sell>=target or (loss is not None and sell<=loss):
             return '当前已满足组合单条件，需刷新报价确认'
@@ -79,6 +94,7 @@ def validate_proposals(value,source,now):
     if not proposals:return []
     warnings=[];seen=set()
     part=source.get('pending_orders') or {}
+    slots=remaining_order_slots(part)
     management={o['order_key']:o for o in value['order_management']}
     reserved_sell=(value.get('grams') or 0) if value['action']=='sell' else 0
     reserved_buy=(value.get('grams') or 0)*(value.get('price_cny') or 0) if value['action']=='buy' else 0
@@ -120,6 +136,8 @@ def validate_proposals(value,source,now):
             else:
                 if order.get('loss_price_cny') is not None:checks.append('限价单不应附组合止损价')
         if warning:=marketable_check(order,quote):checks.append(warning)
+        if not slots:checks.append(ORDER_CAPACITY_MESSAGE)
+        if not checks:slots-=1
         order['checks']=checks
         warnings.extend('条件单建议：'+check for check in checks)
     return warnings
@@ -128,7 +146,8 @@ def validate_proposals(value,source,now):
 def format_proposals(value):
     lines=[]
     for order in value.get('suggested_orders',[]):
-        label={'limit_buy':'限价买入 ≤','limit_sell':'限价卖出 ≥','take_profit_stop_loss':'止盈止损卖出，止盈 ≥'}[order['kind']]
+        label={'limit_buy':'限价买入 ≤','limit_sell':'限价卖出 ≥','take_profit':'止盈卖出 ≥','stop_loss':'止损卖出 ≤',
+               'take_profit_stop_loss':'止盈止损卖出，止盈 ≥'}[order['kind']]
         line=f"建议预挂：{order['grams']:g}克 · {label} {order['price_cny']:g}元/克"
         if order['kind']=='take_profit_stop_loss' and order.get('loss_price_cny') is not None:line+=f" / 止损 ≤ {order['loss_price_cny']:g}元/克"
         expiry=stamp(order.get('expires_at'))
