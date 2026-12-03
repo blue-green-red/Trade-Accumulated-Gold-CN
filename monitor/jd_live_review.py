@@ -43,8 +43,14 @@ def request_reviews(store,now=None,after_sync=False,settings=None):
                 changes=[k for k in ('total_grams','cash_cny','pending_order_count','recent_trade') if k in old and old[k]!=account.get(k)]
                 labels={'total_grams':'持仓','cash_cny':'余额','pending_order_count':'条件单数量','recent_trade':'最近交易'}
                 reason='、'.join(labels[k] for k in changes) or '账户或条件单'
-                enqueue(store.conn,model,f'真实{reason}变化：{PRODUCTS[bank][1]}' if advice else f'真实账户首次分析：{PRODUCTS[bank][1]}',0,
-                        event_id=f'live-account:{bank}:{account["revision"]}:after:{advice["id"] if advice else "initial"}',payload={**data,'changes':changes})
+                intermediate_batch = False
+                if model == 'codex' and advice and account.get('source') == 'desktop':
+                    from .jd_desktop_batch import intermediate_update
+
+                    intermediate_batch = intermediate_update(store.conn, account, advice['id'])
+                if not intermediate_batch:
+                    enqueue(store.conn,model,f'真实{reason}变化：{PRODUCTS[bank][1]}' if advice else f'真实账户首次分析：{PRODUCTS[bank][1]}',0,
+                            event_id=f'live-account:{bank}:{account["revision"]}:after:{advice["id"] if advice else "initial"}',payload={**data,'changes':changes})
             elif advice.get('schema_version',1)<2:
                 enqueue(store.conn,model,f'真实账户结构化挂单与复评建议升级：{PRODUCTS[bank][1]}',0,
                         event_id=f'live-schema-v2:{model}:{bank}:{advice["id"]}',payload=data)

@@ -20,6 +20,10 @@ MUTATION_PREFIX = "jd_desktop_auto_mutation:"
 
 def arm(store):
     state = {"armed_at": datetime.now(timezone.utc).isoformat(), "banks": {}}
+    from .jd_desktop_batch import stop
+
+    for bank in enabled_banks(store.conn):
+        stop(store, bank, '服务重启，按最新账户重新分析，不重放旧批次', stamp(state['armed_at']))
     store.set_state(STATE_KEY, state)
     return state
 
@@ -27,6 +31,8 @@ def arm(store):
 def record_mutation(conn, request, at):
     bank = request["bank"]
     claim = {k: request[k] for k in ("id", "action", "plan")}
+    if request.get('batch_id'):
+        claim.update({k:request[k] for k in ('batch_id', 'advice_id', 'order_index')})
     write_review(conn, {**claim, "claimed_at": at.isoformat()}, at, MUTATION_PREFIX + bank)
 
 
@@ -59,8 +65,12 @@ def reconcile(store, bank, now):
         result = "absent_from_waiting_list"
     elif mutation["action"] == "cancel_limit_order":
         result = "removed_from_waiting_list"
-    store.set_state(MUTATION_PREFIX + bank, {**mutation, "verified_at": seen.isoformat(),
-                                          "verification_result": result})
+    verified = {**mutation, "verified_at": seen.isoformat(), "verification_result": result}
+    store.set_state(MUTATION_PREFIX + bank, verified)
+    if mutation.get('batch_id'):
+        from .jd_desktop_batch import observe
+
+        observe(store, bank, verified, account, now)
     return True
 
 
@@ -165,7 +175,10 @@ def poll(store, reader, state):
         raw = json.loads(row[1]) if row else {}
         mutation = store.get_state(MUTATION_PREFIX + bank) or {}
         verified_at = stamp(mutation.get("verified_at"))
-        if verified_at and (not row or not advice_after_mutation(raw, row[2], verified_at)):
+        from .jd_desktop_batch import continuing
+
+        batch_continues = bool(row and continuing(conn, bank, row[0], now))
+        if verified_at and not batch_continues and (not row or not advice_after_mutation(raw, row[2], verified_at)):
             if state["banks"].get(bank, {}).get("status") != "awaiting_fresh_analysis":
                 enqueue(conn, "codex", "京东条件单核对完成，按最新账户状态复评", 0,
                         event_id=f'live-desktop-order-reconciled:{bank}:{mutation["id"]}',
@@ -184,15 +197,16 @@ def poll(store, reader, state):
                     or not review.get("returned_home")):
                 continue
         if (row[0] == previous.get("advice_id")
-                and previous["status"] not in ("waiting_desktop", "plan_unverified", "credential_unavailable", "unverified")):
+                and previous["status"] not in ("waiting_desktop", "plan_unverified", "credential_unavailable", "unverified")
+                and not batch_continues):
             continue
-        waiting.append((bank, row[0], raw))
+        waiting.append((bank, row[0], raw, batch_continues))
 
     if busy(review, now):
         return
     # A policy change requiring an old order to be removed comes before placing a new one.
     waiting.sort(key=lambda entry: not any(o["action"] == "cancel" for o in entry[2].get("order_management", [])))
-    for bank, advice_id, raw in waiting:
+    for bank, advice_id, raw, batch_continues in waiting:
         candidate, status = select_plan(conn, bank, advice_id, raw, now)
         value = {"advice_id": advice_id, "status": status, "at": now.isoformat()}
         if candidate:
@@ -209,10 +223,20 @@ def poll(store, reader, state):
                     conn.execute("BEGIN IMMEDIATE")
                     if busy(review_state(conn), now) or not active(conn, "codex"):
                         return
+                    if action != 'cancel_limit_order':
+                        from .jd_desktop_batch import begin
+
+                        batch_id = begin(conn, bank, advice_id, raw, request['id'], now)
+                        if batch_id:
+                            request['batch_id'] = batch_id
                     state["banks"][bank] = value
                     write_review(conn, state, now, STATE_KEY)
                     write_review(conn, request, now)
                 return
+        if batch_continues and status in ('plan_unverified', 'order_capacity_reached', 'order_already_sent', 'no_order'):
+            from .jd_desktop_batch import stop
+
+            stop(store, bank, '本批剩余建议未通过最新校验，转账户复评：' + status, now)
         previous = state["banks"].get(bank, {})
         if any(value[k] != previous.get(k) for k in ("advice_id", "status")):
             state["banks"][bank] = value

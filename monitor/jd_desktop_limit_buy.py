@@ -40,9 +40,16 @@ def current_plan(conn, bank, advice_id, order_index, now, *, kind="limit_buy", a
 
     account = next(iter(accounts(conn, now, selected_bank=bank)), {})
     advice = next((a for a in account.get("advice", []) if a["id"] == advice_id), {})
+    context_current = bool(advice and review_context_current(conn, account, advice))
+    if automatic and advice and not context_current:
+        from .jd_desktop_batch import project_advice
+
+        projected = project_advice(conn, account, advice, now)
+        if projected is not None:
+            advice, context_current = projected, True
     if (not advice or advice.get("validation_version") != 1 or advice.get("lifecycle_status") != "current"
             or blocking_checks(advice) or advice.get("_path_pause")
-            or not review_context_current(conn, account, advice)):
+            or not context_current):
         raise LimitBuyError("建议已更新或需复核，请刷新建议页。")
     orders = advice.get("suggested_orders") or []
     if not 0 <= order_index < len(orders):
