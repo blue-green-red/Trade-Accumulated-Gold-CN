@@ -17,13 +17,25 @@ Windows 启动脚本会设置数据源、数据库、模型名单、执行模式
 | Codex | 本机 Codex CLI | 运行监控的操作系统用户已完成 CLI 登录，程序能找到可执行文件 |
 | Claude | Anthropic API 或本机 Claude Code | API key，或对应用户已登录的 Claude CLI |
 
-Codex 安装方式以 [官方 CLI 指南](https://developers.openai.com/codex/cli) 为准。安装后在运行监控的同一用户下检查：
+### 安装并登录 Codex CLI
+
+**使用 Codex AI 分析时，必须在实际运行 `monitor` 的机器上安装 Codex CLI，并由运行监控的同一操作系统用户完成登录。** Windows 本机分析装在该电脑，Linux 服务端分析装在该服务器；只采集和查看页面时可不安装。
+
+安装方式以 [官方 CLI 指南](https://developers.openai.com/codex/cli) 为准。已经安装 Node.js／npm 时，可采用官方提供的 npm 安装方式；以下是 Linux／通用终端示例，Windows PowerShell 将 `npm` 写成 `npm.cmd` 可避免 npm 的 PowerShell 包装脚本受执行策略影响：
+
+```bash
+npm install -g @openai/codex@latest
+```
+
+Linux 也可用官方独立可执行文件方式，不必仅为运行后端安装前端构建环境。安装后重新打开终端，在运行监控的同一用户下检查和登录：
 
 ```bash
 codex --version
 codex login
 codex login status
 ```
+
+验收应能看到 CLI 版本且登录状态有效。只安装桌面应用或浏览器能登录 ChatGPT，不应据此假定运行监控的终端已能调用 `codex`。程序会按需启动 CLI，无需一直开着一个交互式 Codex 窗口。
 
 无浏览器服务器可按 [官方认证指南](https://developers.openai.com/codex/auth) 使用 `codex login --device-auth`，可用性取决于账户设置。本项目的京东临时登录入口也使用 1455 端口，勿同时占用该端口进行不同登录流程。
 

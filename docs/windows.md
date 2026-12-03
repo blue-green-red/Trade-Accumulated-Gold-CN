@@ -14,7 +14,7 @@
 
 ## 首次安装
 
-准备 Git、Python 3.10+、Node.js 22.12+ 和京东金融桌面程序。Node.js 用于本机 Vite 看板；Python 安装时应能在终端调用。检查版本：
+准备 Git、Python 3.10+、Node.js 22.12+ 和京东金融桌面程序。**要开启 AI 分析，还必须在这台 Windows 电脑安装并登录 Codex CLI**，步骤见[共用安装说明](configuration.md#安装并登录-codex-cli)。Node.js 用于本机 Vite 看板，也可用于安装 CLI；Python 安装时应能在终端调用。检查版本：
 
 ```powershell
 git --version

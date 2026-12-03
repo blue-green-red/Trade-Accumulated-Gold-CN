@@ -55,7 +55,7 @@ npm --prefix frontend ci
 .\scripts\start_desktop.ps1 -Bank zheshang
 ```
 
-默认启动采集、后端和前端，AI、微信发送及自动执行均未开启。先按 [共用配置](docs/configuration.md) 填写 `.env`，再按 [Windows 运行模式](docs/windows.md#选择运行模式) 选择启动参数。运行中的服务应先按指南停止，避免重复启动占用端口。
+默认启动采集、后端和前端，AI、微信发送及自动执行均未开启。**使用 AI 前须在本机安装并登录 Codex CLI**，见[安装步骤](docs/configuration.md#安装并登录-codex-cli)。按 [共用配置](docs/configuration.md) 填写 `.env`，再按 [Windows 运行模式](docs/windows.md#选择运行模式) 选择启动参数。运行中的服务应先按指南停止，避免重复启动占用端口。
 
 ### Linux 服务端
 

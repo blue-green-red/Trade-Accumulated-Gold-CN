@@ -38,6 +38,19 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 
 模型可在预算内补搜公开资料、核实网页并调用只读历史工具。当前真实账户历史取证重点为浙商当天分时与黄金 9999 已完成日 K，查询结果有单次及单轮体积上限；不把本地逐笔报价整库塞入提示词。历史取证、风险检查和执行参数分别处理。
 
+### 黄金历史数据来源
+
+`monitor/jd_public_history.py` 请求京东金融网页版的公开行情接口，Origin／Referer 为 `https://jdjr.jd.com`，不附带京东账户 Cookie：
+
+| AI 查询序列 | 数据与请求 |
+|---|---|
+| `sge_au9999_daily` | `https://ms.jr.jd.com/gw2/generic/CaiFuPC/pc/m/getCandleDotsByNumsUseUniqueCode`，POST 指定 `uniqueCode=SGE-Au99.99`、`kType=day`、`afType=AF_NO`；读取开、高、低、收 |
+| `jd_zheshang_intraday` | `https://ms.jr.jd.com/gw2/generic/CreatorSer/pc/m/pcQueryGoldProduct`，GET 的 `reqData` 指定 `goldType=2`，校验浙商产品编号后读取当天分时 |
+
+这些是京东网页使用的内部公开查询路径，稳定性不由本项目保证。黄金 9999 品种为京东提供的行情，不是连接层从 Windows 图像识别出来的 K 线，也不是本地逐笔采样拼成的官方日 K。
+
+`query_market_history` 让模型自选起止范围。日 K 请求一次向前取最多约 1000 根候选，再过滤查询范围与未完成当日，默认聚合为最多 36 个区段，可选择最多 80 个；单次返回不超过 8 KiB，每轮总计不超过 32 KiB，必要时合并相邻区段，仍可缩小范围细查。模型初始输入提供查询目录，实际查了什么以该轮工具归档为准。当前成交估算仍使用桌面／账户实时银行买卖价和费率。
+
 修改前先查现有层次，优先替换或精简规则。仅变更调度或状态机时，无需追加 AI 提示。动态校验、资金、订单上限与回执应由程序完成；不能靠提示词保证实际执行成功。
 
 ## 前端构建与发布
