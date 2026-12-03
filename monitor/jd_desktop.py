@@ -82,6 +82,12 @@ def field_grams(labels):
     return None
 
 
+def sellable_panel_grams(labels):
+    values = [match[1] for label in labels
+              if (match := re.fullmatch(r"最多(?:可)?卖出\s*([0-9,]+(?:\.[0-9]+)?)\s*克", label))]
+    return field_grams(values)
+
+
 def conditional_tabs(labels):
     tabs = labels[:len(ORDER_TABS)]
     expected = list(ORDER_TABS.values())
@@ -393,6 +399,13 @@ class DesktopReader:
         if len(matches) != 1:
             raise ValueError("The market panel close control cannot be identified")
         self.invoke(matches[0])
+        if not wait_for(lambda: not self.market_panel_visible(bank, action), bool):
+            raise ValueError("Could not verify the market panel was closed")
+
+    def return_from_sell_panel(self, bank):
+        """Discard a recognized market sell form before supplemental collection."""
+        if self.market_panel_visible(bank, "market_sell"):
+            self.close_market_panel(bank, "market_sell")
 
     def open_orders_panel(self, bank):
         page = self.landing_page(bank)
@@ -683,10 +696,15 @@ class DesktopReader:
         return field_grams([value[0].removesuffix("元").strip()])
 
     def read_sellable_grams(self, bank):
-        self.open_market_panel(bank, "market_sell")
+        if not self.market_panel_visible(bank, "market_sell"):
+            self.open_market_panel(bank, "market_sell")
         try:
+            def read_available():
+                dialog = self.market_dialog(bank, "market_sell")
+                return sellable_panel_grams(self.labels(dialog)) if dialog is not None else None
+
             return wait_for(
-                lambda: field_grams(self.gram_input_labels(bank, "market_sell") or []),
+                read_available,
                 lambda value: value is not None and value >= 0,
             )
         finally:
@@ -754,6 +772,7 @@ class DesktopReader:
 
         def read_cash():
             self.return_from_orders(bank)
+            self.return_from_sell_panel(bank)
             buy_already_open = self.market_panel_visible(bank, "market_buy")
             if not buy_already_open:
                 self.open_buy_panel(bank)
@@ -790,6 +809,7 @@ class DesktopReader:
                 capture()
                 return
             if not page_is_open:
+                self.return_from_sell_panel(bank)
                 opening_orders = True
                 self.open_orders_panel(bank)
             try:
