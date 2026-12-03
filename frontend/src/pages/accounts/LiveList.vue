@@ -28,7 +28,7 @@ const adviceStatus = (a, v) =>
     : !a.connected
       ? "账户数据待更新"
       : {
-          current: "人工执行参考",
+          current: "当前账户建议",
           review_required:
             v.action_status === "current" ? "部分建议需核对" : "建议需核对",
           account_changed: "账户变化，待复评",
@@ -98,13 +98,21 @@ const adviceStatus = (a, v) =>
           </div>
           <div class="sub">
             本轮新增条件单方案
-            {{ pastDeadline(v) ? 0 : v.suggested_order_count }} 笔 · 需你确认
+            {{ pastDeadline(v) ? 0 : v.suggested_order_count }} 笔 ·
+            执行进度见详情
           </div>
         </div>
         <div v-if="!a.advice_summary?.length" class="sub">
           尚未生成真实建议，等待已开启模型分析。
         </div>
         <div class="detail-actions">
+          <button
+            v-if="data.live_readonly_sync?.source === 'desktop'"
+            class="chip-btn"
+            @click="openBank(a.bank, 'orders')"
+          >
+            自动挂撤设置 →
+          </button>
           <button class="chip-btn" @click="openBank(a.bank, 'advice')">
             AI建议 →</button
           ><button class="chip-btn" @click="openBank(a.bank, 'orders')">

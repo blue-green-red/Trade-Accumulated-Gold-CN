@@ -188,6 +188,52 @@ class DesktopAutoOrdersTests(unittest.TestCase):
         self.assertEqual(mutation["verification_result"], "absent_from_waiting_list")
         self.assertEqual(mutation["verified_at"], now.isoformat())
 
+    def test_cancel_still_present_uses_fresh_observation_and_requires_new_analysis_before_retry(self):
+        now = datetime.now(timezone.utc)
+        requested = now - timedelta(seconds=10)
+        request = {'id': 'uncertain-cancel', 'bank': BANK, 'action': 'cancel_limit_order', 'plan': self.plan}
+        old_advice = self.advice({'action': 'hold'}, requested)
+        from monitor.jd_desktop import write_review
+        with self.conn:
+            write_review(self.conn, {'plan': self.plan, 'request_id': request['id']}, requested,
+                         cancellation.claim_key(BANK, self.plan))
+            auto.record_mutation(self.conn, request, requested)
+        account = {'pending_orders': {'status': 'fresh', 'complete': True, 'records': [self.plan]},
+                   'component_times': {'pending_orders': now.isoformat()}}
+        with patch.object(auto, 'accounts', return_value=[account]):
+            self.assertTrue(auto.reconcile(self.store, BANK, now))
+        self.assertEqual(self.store.get_state(auto.MUTATION_PREFIX+BANK)['verification_result'],
+                         'still_in_waiting_list')
+        self.assertTrue(cancellation.claim_blocks(self.conn, BANK, self.plan, old_advice))
+        data = {'action': 'hold', 'order_management': [{'action': 'cancel'}],
+                'input_data_status': {'orders': 'fresh', 'orders_complete': True, 'orders_at': now.isoformat()}}
+        fresh_advice = self.advice(data, now+timedelta(seconds=1))
+        self.assertFalse(cancellation.claim_blocks(self.conn, BANK, self.plan, fresh_advice))
+        with patch.object(auto, 'cancellation_plan', return_value=self.plan), patch.object(auto, 'payment_pin', return_value=True):
+            self.assertEqual(auto.select_plan(self.conn, BANK, fresh_advice, data, now)[0][0], 'cancel_limit_order')
+        stale_input = {**data, 'input_data_status': {**data['input_data_status'], 'orders_at': requested.isoformat()}}
+        latest = self.advice(stale_input, now+timedelta(seconds=2))
+        self.assertTrue(cancellation.claim_blocks(self.conn, BANK, self.plan, latest))
+        self.assertTrue(cancellation.claim_blocks(self.conn, BANK, self.plan, fresh_advice))
+
+    def test_cancellation_recovery_rejects_incomplete_observations_and_unrelated_receipts(self):
+        now = datetime.now(timezone.utc)
+        request = {'id': 'cancel', 'bank': BANK, 'action': 'cancel_limit_order', 'plan': self.plan}
+        with self.conn:
+            auto.record_mutation(self.conn, request, now-timedelta(seconds=2))
+        account = {'pending_orders': {'status': 'fresh', 'complete': False, 'records': [self.plan]},
+                   'component_times': {'pending_orders': now.isoformat()}}
+        with patch.object(auto, 'accounts', return_value=[account]):
+            self.assertFalse(auto.reconcile(self.store, BANK, now))
+        self.assertNotIn('verified_at', self.store.get_state(auto.MUTATION_PREFIX+BANK))
+        from monitor.jd_desktop import write_review
+        with self.conn:
+            write_review(self.conn, {'request_id': 'different'}, now, cancellation.claim_key(BANK, self.plan))
+        self.store.set_state(auto.MUTATION_PREFIX+BANK, {**request, 'verified_at': now.isoformat(),
+                             'verification_result': 'still_in_waiting_list'})
+        advice = self.advice({'action': 'hold'}, now+timedelta(seconds=1))
+        self.assertTrue(cancellation.claim_blocks(self.conn, BANK, self.plan, advice))
+
     def test_resumed_automation_requires_analysis_using_the_verified_order_list(self):
         state = auto.arm(self.store)
         now = datetime.now(timezone.utc)

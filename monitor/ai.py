@@ -333,6 +333,11 @@ class AIAnalyst:
         store = store or self.store
         if self.settings.ai_trading_mode=='live_only':
             context={k:v for k,v in context.items() if k!='trading_accounts'}
+            if self.settings.jd_live_source == 'desktop':
+                from .jd_desktop_control import read as execution_control
+
+                context['_desktop_auto_orders_enabled'] = execution_control(
+                    store.conn, fallback=self.settings.jd_desktop_auto_limit_orders)['enabled']
         self._generation = control(store.conn, self.analyst)["generation"]
         if not active(store.conn, self.analyst, self._generation):
             return None
@@ -711,7 +716,8 @@ class AIAnalyst:
         if has_accounts:
             task.append("真实账户" + ACCOUNT_HORIZON)
             inputs.append(ACCOUNT_INPUT_RULES)
-            desktop_orders = self.settings.jd_live_source == "desktop" and self.settings.jd_desktop_auto_limit_orders
+            desktop_orders = self.settings.jd_live_source == "desktop" and context.get(
+                '_desktop_auto_orders_enabled', self.settings.jd_desktop_auto_limit_orders)
             strategy.append(DESKTOP_ACCOUNT_STRATEGY_RULES if desktop_orders else ACCOUNT_STRATEGY_RULES)
             output.append(ACCOUNT_OUTPUT_RULES)
             if desktop_orders:

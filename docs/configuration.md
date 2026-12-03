@@ -131,7 +131,7 @@ PUSHPLUS_TOKEN=<自己的PushPlus token>
 
 桌面实时金价同时作为本行买价和卖价。常规卖费默认 0.4%，桌面两行分别使用 `GOLD_JD_DESKTOP_ZHESHANG_SELL_FEE_RATE`、`GOLD_JD_DESKTOP_MINSHENG_SELL_FEE_RATE`。公开参考和兼容模拟模块还有自己的费用口径，不能通过修改一个模拟参数假定真实账户费用已经改变。
 
-`GOLD_JD_DESKTOP_AUTO_PREPARE` 控制即时买卖克重预填；`GOLD_JD_DESKTOP_AUTO_LIMIT_ORDERS` 控制自动条件单，两者默认关闭。通常用 Windows 启动参数选择，不直接叠加环境开关。支付凭据添加步骤只维护在 [Windows 支付凭据](windows.md#支付凭据)。
+`GOLD_JD_DESKTOP_AUTO_PREPARE` 控制即时买卖克重预填；`GOLD_JD_DESKTOP_AUTO_LIMIT_ORDERS` 决定首次初始化自动挂撤的默认值，两者默认关闭。自动挂撤保存到数据库后，以[前端开关](windows.md#前端自动挂撤开关)为准，重启保留，环境默认不覆盖已保存选择；这是数据库控制项，不套用上面的环境变量优先级。两种桌面模式互斥。支付凭据添加步骤只维护在 [Windows 支付凭据](windows.md#支付凭据)。
 
 ## 凭据保存范围
 

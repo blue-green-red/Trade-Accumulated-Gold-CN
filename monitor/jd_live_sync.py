@@ -340,24 +340,19 @@ def run(once=False):
                'core':interval,'orders':interval,'history':max(interval,float(os.environ.get('GOLD_JD_LIVE_HISTORY_SECONDS','1800')))}
     if source == 'desktop':
         from .jd_desktop import DesktopReader, UI_READ_ERRORS, process_review, review_state, retry_ui, sync_desktop
-        from .jd_desktop_auto_orders import MUTATION_PREFIX, STATE_KEY as AUTO_STATE, arm as arm_auto, poll as poll_auto
-        from .jd_desktop_prefill import STATE_KEY as PREFILL_STATE, arm as arm_prefill, poll as poll_prefill
+        from .jd_desktop_auto_orders import MUTATION_PREFIX, poll as poll_auto
+        from .jd_desktop_prefill import poll as poll_prefill
         interval = max(15, float(os.environ.get('GOLD_JD_DESKTOP_SECONDS', '60')))
         intervals = {'core': interval}
         if not once and store.get_state('jd_live_refresh', {}).get('status') in ('partial', 'unavailable'):
             next_panel_retry = time.monotonic()
-        if not once and settings.ai_trading_mode == 'live_only' and 'codex' in settings.ai_analysts:
-            if settings.jd_desktop_auto_limit_orders:
-                auto_orders = arm_auto(store)
-                refresh_after_order = any(
-                    (mutation := store.get_state(MUTATION_PREFIX + bank)) and not mutation.get('verified_at')
-                    for bank in enabled_banks(store.conn))
-            elif os.environ.get('GOLD_JD_DESKTOP_AUTO_PREPARE') == '1':
-                prefill = arm_prefill(store)
-        if not once and prefill is None and store.get_state(PREFILL_STATE):
-            store.set_state(PREFILL_STATE, {})
-        if not once and auto_orders is None and store.get_state(AUTO_STATE):
-            store.set_state(AUTO_STATE, {})
+        if not once:
+            from .jd_desktop_control import sync_execution
+
+            auto_orders, prefill, refresh_after_order = sync_execution(store, settings, auto_orders, prefill)
+            refresh_after_order |= any(
+                (mutation := store.get_state(MUTATION_PREFIX + bank)) and not mutation.get('verified_at')
+                for bank in enabled_banks(store.conn))
     due_at={k:0 for k in intervals};last_request=None;stopping=False;failures=0;was_open=None
     def stop(*_):
         nonlocal stopping
@@ -365,6 +360,9 @@ def run(once=False):
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     try:
         while not stopping:
+            if source == 'desktop' and not once:
+                auto_orders, prefill, changed = sync_execution(store, settings, auto_orders, prefill)
+                refresh_after_order |= changed
             if desktop is not None and not once and process_review(
                     store.conn, desktop, auto_limit_orders=auto_orders is not None,
                     armed_at=auto_orders["armed_at"] if auto_orders is not None else None):

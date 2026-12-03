@@ -3,7 +3,12 @@ import { computed, defineAsyncComponent, ref } from "vue";
 import Card from "./Card.vue";
 import LiveRiskSummary from "./LiveRiskSummary.vue";
 const BankAdvice = defineAsyncComponent(() => import("./BankAdvice.vue"));
-import { pending, actionErrors, openDesktopReview } from "../composables/dashboard";
+import {
+  pending,
+  actionErrors,
+  openDesktopReview,
+  toggleDesktopAutoOrders,
+} from "../composables/dashboard";
 import {
   num,
   money,
@@ -19,12 +24,28 @@ const props = defineProps({
   section: { type: String, default: "holdings" },
 });
 const rows = computed(() => props.data.live_readonly || []);
-const lastVerifiedSubmission = computed(() => props.data.desktop_auto_orders?.last_verified_submission);
-const submissionKinds = { limit_buy: "限价买入", limit_sell: "限价卖出", take_profit: "止盈卖出", stop_loss: "止损卖出", take_profit_stop_loss: "止盈止损卖出" };
+const autoControl = computed(() => props.data.desktop_auto_orders_control);
+const lastVerifiedSubmission = computed(
+  () => props.data.desktop_auto_orders?.last_verified_submission,
+);
+const submissionKinds = {
+  limit_buy: "限价买入",
+  limit_sell: "限价卖出",
+  take_profit: "止盈卖出",
+  stop_loss: "止损卖出",
+  take_profit_stop_loss: "止盈止损卖出",
+};
 const desktopActions = {
-  holdings: [["market_buy", "打开买入"], ["market_sell", "打开卖出"]],
-  orders: [["limit_buy", "限价买入"], ["limit_sell", "限价卖出"],
-    ["take_profit_stop_loss", "止盈止损"], ["pending_orders", "查看待成交 / 撤单核对"]],
+  holdings: [
+    ["market_buy", "打开买入"],
+    ["market_sell", "打开卖出"],
+  ],
+  orders: [
+    ["limit_buy", "限价买入"],
+    ["limit_sell", "限价卖出"],
+    ["take_profit_stop_loss", "止盈止损"],
+    ["pending_orders", "查看待成交 / 撤单核对"],
+  ],
 };
 const reviewBank = ref("");
 const reviewMessage = ref("");
@@ -58,18 +79,23 @@ const autoOrderLabels = {
   order_removed: "该委托已离开京东待成交列表",
   unverified: "京东页面校验失败",
   expired: "执行请求已过期",
+  cancelled: "尚未开始的自动请求已取消",
+  confirmation_requested: "已发起确认，等待京东结果核实",
 };
 async function openReview(bank, action, label) {
   reviewBank.value = bank;
   reviewMessage.value = "正在打开京东页面…";
   const opened = await openDesktopReview(bank, action);
-  const coupon = {
-    applied: "已勾选手续费优惠。",
-    none: "当前无可用优惠。",
-    needs_review: "请核对优惠选项。",
-  }[opened?.coupon] || "";
+  const coupon =
+    {
+      applied: "已勾选手续费优惠。",
+      none: "当前无可用优惠。",
+      needs_review: "请核对优惠选项。",
+    }[opened?.coupon] || "";
   const unit = opened?.unit === "grams" ? "当前单位为克重。" : "";
-  reviewMessage.value = opened ? `已打开${label.replace(/^打开/, "")}。${unit}${coupon}请切换到京东金融核对。` : "";
+  reviewMessage.value = opened
+    ? `已打开${label.replace(/^打开/, "")}。${unit}${coupon}请切换到京东金融核对。`
+    : "";
 }
 const states = {
   fresh: "已同步",
@@ -136,17 +162,17 @@ const cashSource = (a) =>
   a.cash_source === "jd_desktop_gold_account"
     ? "京东金融桌面版 · 买金专户"
     : a.cash_source === "jd_electronic_account_api"
-    ? "银行黄金电子户接口 · 不含绑定银行卡"
-    : a.cash_source === "user_declared_full_position"
-      ? "用户确认当前满仓 · " + fmtTs(a.cash_declared_at)
-      : a.cash_source === "user_declaration_invalidated"
-        ? "账户已变化 · 原满仓声明失效"
-        : "未取得可用资金，保留未知";
+      ? "银行黄金电子户接口 · 不含绑定银行卡"
+      : a.cash_source === "user_declared_full_position"
+        ? "用户确认当前满仓 · " + fmtTs(a.cash_declared_at)
+        : a.cash_source === "user_declaration_invalidated"
+          ? "账户已变化 · 原满仓声明失效"
+          : "未取得可用资金，保留未知";
 </script>
 <template>
   <Card
-    title="京东真实账户 · 只读接入"
-    :subtitle="`${fresh}/${rows.length} 户已同步 · 人工执行`"
+    title="京东真实账户"
+    :subtitle="`${fresh}/${rows.length} 户已同步 · ${autoControl ? (autoControl.enabled ? '自动条件单已开启' : '自动条件单已关闭') : '建议与账户核对'}`"
     class="live-panel"
   >
     <div class="live-bank-grid bank-detail-grid">
@@ -172,37 +198,88 @@ const cashSource = (a) =>
           }}</span>
         </header>
         <div class="live-bank-body">
+          <div v-if="autoControl && section !== 'history'" class="notice">
+            <div class="row">
+              <strong class="grow">自动挂撤单</strong>
+              <span class="tag">{{
+                autoControl.enabled ? "已开启" : "已关闭"
+              }}</span>
+              <button
+                class="chip-btn"
+                type="button"
+                role="switch"
+                aria-label="AI 自动挂撤单"
+                :aria-checked="!!autoControl.enabled"
+                :disabled="pending['desktop-auto-orders']"
+                @click="toggleDesktopAutoOrders(!autoControl.enabled)"
+              >
+                {{
+                  pending["desktop-auto-orders"]
+                    ? "保存中…"
+                    : autoControl.enabled
+                      ? "关闭自动挂撤"
+                      : "开启自动挂撤"
+                }}
+              </button>
+            </div>
+            <div class="sub" role="status">
+              {{
+                actionErrors["desktop-auto-orders"] ||
+                (!autoControl.worker_available
+                  ? "连接层未连接，设置已保存，等待连接层应用。"
+                  : !autoControl.applied
+                    ? autoControl.worker_message ||
+                      "设置已保存，等待连接层应用；已开始的操作会继续核实。"
+                    : autoControl.enabled
+                      ? autoControl.model_enabled === false
+                        ? "挂撤已开启，Codex 模型已关闭，等待模型开启。"
+                        : "连接层已启用，等待开启后发布的新建议。"
+                      : "连接层已关闭自动挂撤，继续采集账户。")
+              }}
+            </div>
+            <div class="sub">
+              开关对本机全部启用银行生效。仅处理新分析；关闭不会撤销京东已有条件单。
+            </div>
+          </div>
           <div
             v-if="data.desktop_auto_orders && section !== 'history'"
             class="notice"
             role="status"
           >
-            <strong>AI 自动挂撤单</strong>
+            <strong>最近执行状态</strong>
             <div>{{ autoOrderLabels[data.desktop_auto_orders.status] }}</div>
             <div v-if="lastVerifiedSubmission">
               上次核实提交
               {{ submissionKinds[lastVerifiedSubmission.kind] }}
               {{ num(lastVerifiedSubmission.price_cny) }} 元/克 ·
-              <template v-if="lastVerifiedSubmission.loss_price_cny != null">止损 {{ num(lastVerifiedSubmission.loss_price_cny) }} 元/克 ·</template>
+              <template v-if="lastVerifiedSubmission.loss_price_cny != null"
+                >止损 {{ num(lastVerifiedSubmission.loss_price_cny) }} 元/克
+                ·</template
+              >
               {{ quantity(lastVerifiedSubmission.grams) }} ·
               {{ fmtTs(lastVerifiedSubmission.verified_at) }}
             </div>
           </div>
           <div
-            v-if="data.desktop_prefill && ['holdings', 'advice'].includes(section)"
+            v-if="
+              data.desktop_prefill && ['holdings', 'advice'].includes(section)
+            "
             class="notice"
             role="status"
           >
             <strong>AI 买卖预填</strong>
             <div v-if="data.desktop_prefill.status === 'prepared'">
               上次预填{{ actions[data.desktop_prefill.action] }}
-              {{ data.desktop_prefill.grams }} 克 · {{ fmtTs(data.desktop_prefill.at) }}。
-              请在京东核对并确认。
+              {{ data.desktop_prefill.grams }} 克 ·
+              {{ fmtTs(data.desktop_prefill.at) }}。 请在京东核对并确认。
             </div>
             <div v-else>{{ prefillLabels[data.desktop_prefill.status] }}</div>
           </div>
           <div
-            v-if="data.live_readonly_sync?.source === 'desktop' && desktopActions[section]"
+            v-if="
+              data.live_readonly_sync?.source === 'desktop' &&
+              desktopActions[section]
+            "
             class="live-orders"
           >
             <div class="live-section-heading">京东金融 · 操作入口</div>
@@ -212,9 +289,11 @@ const cashSource = (a) =>
               class="link-btn"
               :disabled="pending['desktop-review']"
               @click="openReview(a.bank, action, label)"
-            >{{ label }}</button>
+            >
+              {{ label }}
+            </button>
             <div class="sub" role="status" v-if="reviewBank === a.bank">
-              {{ actionErrors['desktop-review'] || reviewMessage }}
+              {{ actionErrors["desktop-review"] || reviewMessage }}
             </div>
           </div>
           <div class="live-snapshot">
@@ -259,16 +338,26 @@ const cashSource = (a) =>
             </div>
             <details v-if="a.tracked_tranches?.length" class="live-quote">
               <summary>新增持仓批次</summary>
-              <p v-for="batch in a.tracked_tranches" :key="batch.observed_at" class="sub">
-                {{ fmtTs(batch.observed_at) }} 观察到增加 {{ quantity(batch.added_grams) }}，剩余
-                {{ batch.remaining_min_grams === batch.remaining_max_grams
-                  ? quantity(batch.remaining_min_grams)
-                  : `${num(batch.remaining_min_grams, 4)}–${num(batch.remaining_max_grams, 4)} 克` }}。
+              <p
+                v-for="batch in a.tracked_tranches"
+                :key="batch.observed_at"
+                class="sub"
+              >
+                {{ fmtTs(batch.observed_at) }} 观察到增加
+                {{ quantity(batch.added_grams) }}，剩余
+                {{
+                  batch.remaining_min_grams === batch.remaining_max_grams
+                    ? quantity(batch.remaining_min_grams)
+                    : `${num(batch.remaining_min_grams, 4)}–${num(batch.remaining_max_grams, 4)} 克`
+                }}。
                 <span v-if="batch.net_drawdown_cny_per_gram != null">
-                  较已观察峰值回撤 {{ num(batch.net_drawdown_cny_per_gram) }} 元/克。
+                  较已观察峰值回撤
+                  {{ num(batch.net_drawdown_cny_per_gram) }} 元/克。
                 </span>
                 <span v-if="batch.risk_exit_cny != null">
-                  退出参考 {{ num(batch.risk_exit_cny) }} 元/克{{ batch.exit_boundary_reached ? "，已触及" : "" }}。
+                  退出参考 {{ num(batch.risk_exit_cny) }} 元/克{{
+                    batch.exit_boundary_reached ? "，已触及" : ""
+                  }}。
                 </span>
               </p>
             </details>
@@ -330,17 +419,25 @@ const cashSource = (a) =>
               </div>
               <div class="live-quote-price">
                 <strong>{{
-                  num(a.quote?.sell_price_cny ?? a.quote?.buy_price_cny ?? a.display_price?.price_cny)
+                  num(
+                    a.quote?.sell_price_cny ??
+                      a.quote?.buy_price_cny ??
+                      a.display_price?.price_cny,
+                  )
                 }}</strong>
                 <span class="sub">买卖同价</span>
               </div>
               <div class="live-quote-time">
                 {{
                   a.source === "desktop" && (a.quote || a.display_price)
-                    ? "桌面采集 " + fmtTs(a.quote?.quoted_at ?? a.display_price?.observed_at) + " · 北京时间"
+                    ? "桌面采集 " +
+                      fmtTs(
+                        a.quote?.quoted_at ?? a.display_price?.observed_at,
+                      ) +
+                      " · 北京时间"
                     : a.quote
                       ? "报价时刻 " + fmtTs(a.quote.quoted_at) + " · 北京时间"
-                    : "未取得该银行报价，不使用其他银行价格替代"
+                      : "未取得该银行报价，不使用其他银行价格替代"
                 }}
               </div>
             </div> </template
@@ -415,7 +512,7 @@ const cashSource = (a) =>
             </div>
             <section
               class="live-advice-section"
-              :aria-label="a.name + ' 人工执行建议'"
+              :aria-label="a.name + ' 账户建议'"
             >
               <div class="live-section-heading">
                 <h4 class="live-section-title">
@@ -423,7 +520,9 @@ const cashSource = (a) =>
                     section === "orders" ? "挂单处理与价格复评" : "AI 账户建议"
                   }}
                 </h4>
-                <span class="sub">由你确认执行</span>
+                <span class="sub">{{
+                  autoControl ? "执行方式见自动挂撤设置" : "由你确认执行"
+                }}</span>
               </div>
               <div v-if="!a.advice?.length" class="live-advice-empty">
                 <strong>尚未生成真实账户建议</strong>

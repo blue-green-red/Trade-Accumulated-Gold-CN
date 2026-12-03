@@ -96,6 +96,9 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
             result['live_readonly_sync']=get_state(conn,'jd_live_sync_status') or {}
             result['live_readonly_refresh']=get_state(conn,'jd_live_refresh') or {}
             if getattr(settings, 'jd_live_source', 'web') == 'desktop':
+                from .jd_desktop_control import status as execution_status
+
+                result['desktop_auto_orders_control'] = execution_status(conn)
                 from .jd_desktop_auto_orders import MUTATION_PREFIX, STATE_KEY as AUTO_ORDER_STATE
                 from .jd_desktop_prefill import STATE_KEY
                 prefill = get_state(conn, STATE_KEY) or {}

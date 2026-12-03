@@ -37,7 +37,7 @@ const groups = computed(() =>
       ),
     },
     {
-      title: "真实账户建议 · 人工执行",
+      title: "真实账户建议",
       description:
         "按模型与银行分别订阅。买卖或价格/数量、挂单撤改实质调整才提醒；建议到期、数据过期或账户变化后，不发送旧建议。",
       rows: (notices.value.subscriptions || []).filter((s) =>

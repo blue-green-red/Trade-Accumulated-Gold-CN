@@ -6,7 +6,9 @@ import Card from "./Card.vue";
 import { pending, actionErrors, refreshLive } from "../composables/dashboard";
 const props = defineProps({ data: Object });
 const rows = computed(() => props.data.live_readonly || []);
-const desktop = computed(() => props.data.live_readonly_sync?.source === "desktop");
+const desktop = computed(
+  () => props.data.live_readonly_sync?.source === "desktop",
+);
 const recent = (v) =>
   v &&
   clock.value - new Date(v).getTime() >= 0 &&
@@ -26,23 +28,27 @@ const needsLogin = computed(
 );
 </script>
 <template>
-  <Card title="京东真实账户" subtitle="账户资金独立 · 只读查询 · 人工执行"
+  <Card title="京东真实账户" subtitle="账户资金独立 · 账户与条件单同步"
     ><div class="live-toolbar">
       <div>
         <div class="sub">
-          {{ desktop ? "京东金融桌面版 · 只读同步" : "账户只读同步 · 买卖与挂单由你在官方页面确认" }}
+          {{
+            desktop
+              ? "京东金融桌面版 · 只读同步"
+              : "账户只读同步 · 买卖与挂单由你在官方页面确认"
+          }}
         </div>
         <div class="sub" role="status">
           {{
             data.live_readonly_sync?.status === "waiting_for_desktop_form"
               ? "正在短暂保留京东条件单草稿，稍后补采账户数据。"
               : busy
-              ? "正在更新账户数据…"
-              : data.live_readonly_sync?.status === "waiting_for_resources"
-                ? "等待模型分析结束后恢复采集"
-                : desktop
-                  ? "首页金价和持仓约1分钟 · 余额及条件单在分析前按需刷新"
-                  : "报价约1分钟 · 账户/委托约5分钟 · 手动交易后可立即刷新"
+                ? "正在更新账户数据…"
+                : data.live_readonly_sync?.status === "waiting_for_resources"
+                  ? "等待模型分析结束后恢复采集"
+                  : desktop
+                    ? "首页金价和持仓约1分钟 · 余额及条件单在分析前按需刷新"
+                    : "报价约1分钟 · 账户/委托约5分钟 · 手动交易后可立即刷新"
           }}
         </div>
         <div
@@ -57,7 +63,10 @@ const needsLogin = computed(
                 : "上次手动刷新已完成"
           }}
         </div>
-        <div v-else-if="data.live_readonly_refresh?.status === 'partial'" class="sub">
+        <div
+          v-else-if="data.live_readonly_refresh?.status === 'partial'"
+          class="sub"
+        >
           余额或待成交明细未完全核实，桌面采集会重试。
         </div>
       </div>

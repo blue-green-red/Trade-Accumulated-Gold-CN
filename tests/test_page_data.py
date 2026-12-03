@@ -238,3 +238,22 @@ class PageDataTests(unittest.TestCase):
             f.m.store.set_state(MUTATION_PREFIX + 'zheshang', {**mutation, 'verification_result': 'absent_from_waiting_list'})
             status = page_data(settings, 'strategies', 'live/zheshang/orders')['desktop_auto_orders']
             self.assertEqual(status, {'status': 'no_order'})
+
+    def test_desktop_control_distinguishes_saved_setting_from_applied_worker_mode(self):
+        from monitor import jd_desktop_control as control
+        from datetime import datetime, timezone
+
+        f = self.f
+        settings = replace(f.settings, jd_live_source='desktop')
+        control.initialize(f.m.store, False)
+        f.m.store.set_state(control.RUNTIME_KEY, {'mode': 'readonly', 'generation': 0,
+                           'at': datetime.now(timezone.utc).isoformat()})
+        with patch('monitor.mobile_data.live_accounts', return_value=[{'bank': 'zheshang'}]):
+            value = page_data(settings, 'strategies', 'live/zheshang/orders')['desktop_auto_orders_control']
+            self.assertFalse(value['enabled'])
+            self.assertTrue(value['applied'])
+            control.set_enabled(f.m.store.conn, True)
+            value = page_data(settings, 'strategies', 'live/zheshang/orders')['desktop_auto_orders_control']
+            self.assertTrue(value['enabled'])
+            self.assertFalse(value['applied'])
+            self.assertNotIn('request_id', value)

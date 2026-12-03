@@ -118,6 +118,12 @@ class LiveOnlyTests(unittest.TestCase):
         manual = analyst.analysis_system(context)
         self.assertIn("默认建议现价买入", manual)
         self.assertNotIn("2026-11-27T23:59:59+08:00", manual)
+        saved_on = analyst.analysis_system({**context, '_desktop_auto_orders_enabled': True})
+        self.assertIn('优先给可立即挂出的限价买单，即使现价也值得买', saved_on)
+        analyst.settings = replace(analyst.settings, jd_desktop_auto_limit_orders=True)
+        saved_off = analyst.analysis_system({**context, '_desktop_auto_orders_enabled': False})
+        self.assertIn('默认建议现价买入', saved_off)
+        self.assertNotIn('2026-11-27T23:59:59+08:00', saved_off)
 
     def test_live_model_input_keeps_current_quotes_and_omits_legacy_market_series(self):
         old_market_series = ('jd_daily_samples', 'daily_trend_reference', 'daily_indicators', 'signals_tradingview')

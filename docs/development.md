@@ -2,6 +2,8 @@
 
 [返回 README](../README.md) · [配置](configuration.md) · [运维](operations.md) · [公众页面](public-site.md)
 
+私人看板后续页面结构、执行状态与代码拆分见[前端重构设计草案](frontend-redesign.md)。
+
 ## 代码职责
 
 Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩展共用输入、校验和存储，只把平台交互放入各自适配层。
@@ -19,6 +21,7 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 | `monitor/jd_desktop_limit_buy.py` | 五类桌面条件单的共用预填与确认校验 |
 | `monitor/jd_desktop_cancel.py` | 精确识别待成交与撤销指定委托 |
 | `monitor/jd_desktop_auto_orders.py` | 自动挂撤调度、提交认领和刷新核对 |
+| `monitor/jd_desktop_control.py` | 前端自动挂撤开关、连接层运行状态及提交前代际校验 |
 | `monitor/jd_desktop_batch.py` | 同轮两笔新单的串行延续与中止判断 |
 | `monitor/jd_desktop_credentials.py` | 当前 Windows 用户的普通凭据读取 |
 | `monitor/jd_remote_browser.py`、`jd_readonly_probe.py` | Linux 登录恢复与独立只读诊断 |

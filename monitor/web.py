@@ -592,6 +592,31 @@ class Handler(BaseHTTPRequestHandler):
                 (origin and urlsplit(origin).netloc != self.headers.get("Host"))):
             self._send(403, b"invalid request origin", "text/plain")
             return
+        if self.path == '/api/desktop-auto-orders':
+            if not self._desktop_review_enabled() or self.settings.ai_trading_mode != 'live_only':
+                self._send(404, b'{"error":"desktop automation unavailable"}', 'application/json')
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 128:
+                    raise ValueError('请求无效')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or set(data) != {'enabled'} or type(data['enabled']) is not bool:
+                    raise ValueError('仅接受布尔值 enabled')
+                if data['enabled'] and 'codex' not in self.settings.ai_analysts:
+                    raise ValueError('请先配置 Codex 分析后端')
+                from .jd_desktop_control import set_enabled, status
+
+                with closing(sqlite3.connect(str(self.settings.db_path), timeout=5)) as conn:
+                    set_enabled(conn, data['enabled'])
+                    result = status(conn)
+                invalidate_dashboard(self.settings)
+                self._send(200, json.dumps(result, ensure_ascii=False).encode(), 'application/json')
+            except (ValueError, TypeError) as exc:
+                self._send(400, json.dumps({'error': str(exc)}, ensure_ascii=False).encode(), 'application/json')
+            except sqlite3.Error:
+                self._send(503, b'{"error":"desktop control unavailable"}', 'application/json')
+            return
         if self.path == "/api/desktop-review":
             if not self._desktop_review_enabled():
                 self._send(404, b'{"error":"desktop review unavailable"}', "application/json")

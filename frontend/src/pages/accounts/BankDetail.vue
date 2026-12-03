@@ -50,7 +50,11 @@ const views = [
       {{ data.live_account.risk_profile.name || "高风险" }}建议参考 ·
       单次计划风险 {{ data.live_account.risk_profile.trade_risk_pct }}% ·
       回撤参考线 {{ data.live_account.risk_profile.drawdown_limit_pct }}% ·
-      需你确认执行
+      {{
+        data.desktop_auto_orders_control
+          ? "条件单执行方式见下方设置"
+          : "需你确认执行"
+      }}
     </p>
     <LiveAccounts
       v-if="data.live_account"

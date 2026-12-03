@@ -6,7 +6,7 @@ from uuid import uuid4
 from .ai_events import enqueue
 from .controls import active
 from .jd_desktop import REVIEW_QUEUE_SECONDS, limit_confirmed, review_state, wait_for, write_review
-from .jd_desktop_cancel import ORDER_IDENTITY, cancellation_plan, claim_key
+from .jd_desktop_cancel import ORDER_IDENTITY, cancellation_plan, claim_blocks
 from .jd_desktop_credentials import payment_pin
 from .jd_desktop_limit_buy import OrderCapacityError, current_plan
 from .jd_live_conditions import stamp
@@ -61,8 +61,9 @@ def reconcile(store, bank, now):
     result = "observed_in_waiting_list"
     if not matches_pending(mutation, pending["records"]):
         if mutation["action"] == "cancel_limit_order":
-            return False
-        result = "absent_from_waiting_list"
+            result = 'still_in_waiting_list'
+        else:
+            result = "absent_from_waiting_list"
     elif mutation["action"] == "cancel_limit_order":
         result = "removed_from_waiting_list"
     verified = {**mutation, "verified_at": seen.isoformat(), "verification_result": result}
@@ -114,8 +115,7 @@ def select_plan(conn, bank, advice_id, raw, now):
                 plan = cancellation_plan(conn, bank, advice_id, index, now)
             except ValueError:
                 continue
-            key = claim_key(bank, plan)
-            if not conn.execute("SELECT 1 FROM state WHERE key=?", (key,)).fetchone():
+            if not claim_blocks(conn, bank, plan, advice_id):
                 if payment_pin(bank) is None:
                     return None, "credential_unavailable"
                 return ("cancel_limit_order", index, plan), "ready"
@@ -145,6 +145,12 @@ def select_plan(conn, bank, advice_id, raw, now):
 
 def poll(store, reader, state):
     conn = store.conn
+    from .jd_desktop_control import read as execution_control
+
+    control = execution_control(conn, fallback=True)
+    if not control['enabled'] or (control['changed_at'] is not None
+                                 and state.get('control_generation') != control['generation']):
+        return
     if not active(conn, "codex"):
         return
     now = datetime.now(timezone.utc)
@@ -218,10 +224,16 @@ def poll(store, reader, state):
                 action, index, plan = candidate
                 request = {"id": uuid4().hex, "bank": bank, "action": action, "status": "queued", "source": "auto",
                            "advice_id": advice_id, "order_index": index, "plan": plan, "requested_at": now.isoformat()}
+                if control['changed_at'] is not None:
+                    request['control_generation'] = control['generation']
                 value.update(status="queued", action=action, request_id=request["id"])
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
                     if busy(review_state(conn), now) or not active(conn, "codex"):
+                        return
+                    from .jd_desktop_control import request_current
+
+                    if not request_current(conn, request):
                         return
                     if action != 'cancel_limit_order':
                         from .jd_desktop_batch import begin

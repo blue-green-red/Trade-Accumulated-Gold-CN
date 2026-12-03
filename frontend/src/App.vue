@@ -187,7 +187,7 @@ onUnmounted(() => {
           : "正在加载" + (pageNames[currentPage] || "页面") + "…"
       }}
     </div>
-    <div class="foot">AI分析与账户建议 · 真实操作需本人确认 · 每分钟更新</div>
+    <div class="foot">AI分析与账户建议 · 执行方式见账户页 · 每分钟更新</div>
   </main>
   <nav class="tabbar" role="tablist" aria-label="页面">
     <button

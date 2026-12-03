@@ -17,7 +17,7 @@
 | 数据库 | `monitor/data/desktop/monitor.db` | 默认 `monitor/data/monitor.db` |
 | 安装指南 | [Windows 安装与运行](docs/windows.md) | [Linux 安装与部署](docs/linux.md) |
 
-Windows 自动挂撤条件单与即时买卖预填是两种互斥模式。关闭模型、退出程序或重启服务，都不会自动撤销京东已经接受的条件单。
+Windows 自动挂撤条件单与即时买卖预填是两种互斥模式。自动挂撤可在[真实银行详情页开关](docs/windows.md#前端自动挂撤开关)，保存后由连接层应用并在重启后保留。关闭开关、关闭模型或退出程序都不会自动撤销京东已经接受的条件单。
 
 ## 文档导航
 
@@ -55,7 +55,7 @@ npm --prefix frontend ci
 .\scripts\start_desktop.ps1 -Bank zheshang
 ```
 
-默认启动采集、后端和前端，AI、微信发送及自动执行均未开启。**使用 AI 前须在本机安装并登录 Codex CLI**，见[安装步骤](docs/configuration.md#安装并登录-codex-cli)。按 [共用配置](docs/configuration.md) 填写 `.env`，再按 [Windows 运行模式](docs/windows.md#选择运行模式) 选择启动参数。运行中的服务应先按指南停止，避免重复启动占用端口。
+首次默认启动采集、后端和前端，AI 和微信发送未开启，自动挂撤初始关闭；重启时保留前端已保存的挂撤设置。**使用 AI 前须在本机安装并登录 Codex CLI**，见[安装步骤](docs/configuration.md#安装并登录-codex-cli)。按 [共用配置](docs/configuration.md) 填写 `.env`，再按 [Windows 运行模式](docs/windows.md#选择运行模式) 选择启动参数。运行中的服务应先按指南停止，避免重复启动占用端口。
 
 ### Linux 服务端
 

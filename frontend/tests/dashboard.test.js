@@ -9,6 +9,8 @@ const {
   loadPage,
   toggleNotification,
   toggleModel,
+  toggleDesktopAutoOrders,
+  actionErrors,
   currentPage,
   marketView,
   header,
@@ -21,6 +23,58 @@ const response = (value) =>
     status: 200,
     headers: { "Content-Type": "application/json", ETag: 'W/"test"' },
   });
+
+test("desktop switch is persisted without allowing an older account response to undo it", async () => {
+  const entry = entryFor("strategies");
+  entry.data = { desktop_auto_orders_control: { enabled: true } };
+  entry.at = 0;
+  entry.etag = "";
+  let finish;
+  let reads = 0;
+  globalThis.fetch = (_url, opts) => {
+    if (opts.method === "POST") {
+      assert.deepEqual(JSON.parse(opts.body), { enabled: false });
+      return Promise.resolve(
+        response({ enabled: false, generation: 2, applied: false }),
+      );
+    }
+    if (++reads === 1)
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return Promise.resolve(
+      response({
+        desktop_auto_orders_control: { enabled: false, generation: 2 },
+      }),
+    );
+  };
+  const loading = loadPage("strategies", { force: true });
+  const saving = toggleDesktopAutoOrders(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  finish(
+    response({ desktop_auto_orders_control: { enabled: true, generation: 1 } }),
+  );
+  await Promise.all([loading, saving]);
+  assert.equal(entry.data.desktop_auto_orders_control.enabled, false);
+  assert.equal(entry.data.desktop_auto_orders_control.generation, 2);
+});
+
+test("failed desktop switch leaves the saved state unchanged and exposes the error", async () => {
+  const entry = entryFor("strategies");
+  entry.data = {
+    desktop_auto_orders_control: { enabled: false, generation: 0 },
+  };
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: "save failed" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  await toggleDesktopAutoOrders(true);
+  assert.equal(entry.data.desktop_auto_orders_control.enabled, false);
+  assert.equal(actionErrors["desktop-auto-orders"], "save failed");
+});
 
 test("an older page response cannot undo a successfully saved notification switch", async () => {
   const entry = entryFor("notifications");

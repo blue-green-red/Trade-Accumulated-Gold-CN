@@ -29,6 +29,28 @@ def claim_key(bank, plan):
     return f"jd_desktop_cancel_claim:{bank}:{plan['order_key']}"
 
 
+def claim_blocks(conn, bank, plan, advice_id):
+    """Retry an uncertain cancel only after a complete observation and a new report."""
+    import json
+    row = conn.execute('SELECT value FROM state WHERE key=?', (claim_key(bank, plan),)).fetchone()
+    if not row:
+        return False
+    claim = json.loads(row[0])
+    row = conn.execute('SELECT value FROM state WHERE key=?', ('jd_desktop_auto_mutation:' + bank,)).fetchone()
+    mutation = json.loads(row[0]) if row else {}
+    if (mutation.get('id') != claim.get('request_id') or mutation.get('action') != 'cancel_limit_order'
+            or mutation.get('plan') != plan or mutation.get('verification_result') != 'still_in_waiting_list'):
+        return True
+    row = conn.execute("SELECT id,created_at,advice_json FROM jd_live_advice WHERE bank=? AND analyst='codex' "
+                       'ORDER BY id DESC LIMIT 1', (bank,)).fetchone()
+    if not row or row[0] != advice_id:
+        return True
+    from .jd_desktop_auto_orders import advice_after_mutation
+
+    verified = stamp(mutation.get('verified_at'))
+    return verified is None or not advice_after_mutation(json.loads(row[2]), row[1], verified)
+
+
 def pending_rows(labels, bank):
     """Require a complete, uniquely identifiable set of pending limit orders."""
     if empty_waiting_orders(labels):

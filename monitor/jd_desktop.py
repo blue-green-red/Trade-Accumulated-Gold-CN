@@ -946,12 +946,18 @@ def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
                 not auto_limit_orders or armed_at and value["requested_at"] < armed_at):
             write_review(conn, {**value, "status": "expired"}, now)
             return False
+        if value['action'] in AUTO_LIMIT_ACTIONS:
+            from .jd_desktop_control import request_current
+
+            if not request_current(conn, value):
+                write_review(conn, {**value, 'status': 'cancelled', 'message': '自动挂撤开关已变化'}, now)
+                return False
         value.update(status="opening", started_at=now.isoformat())
         write_review(conn, value, now)
     if value["action"] == "cancel_limit_order":
         from .jd_desktop_auto_orders import record_mutation
         from .jd_desktop_cancel import (
-            cancel, cancellation_plan, claim_key as cancel_claim_key, discard_cancellation_confirmation,
+            cancel, cancellation_plan, claim_key as cancel_claim_key, claim_blocks, discard_cancellation_confirmation,
         )
 
         bank = value["bank"]
@@ -965,9 +971,13 @@ def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 at = datetime.now(timezone.utc)
+                from .jd_desktop_control import request_current
+
+                if not request_current(conn, value):
+                    raise ValueError('自动挂撤已关闭或已重新开启，请使用新的分析建议。')
                 latest = cancellation_plan(conn, bank, value["advice_id"], value["order_index"], at)
                 if (latest != plan or review_state(conn).get("id") != value["id"]
-                        or conn.execute("SELECT 1 FROM state WHERE key=?", (claim_key,)).fetchone()):
+                        or claim_blocks(conn, bank, plan, value['advice_id'])):
                     raise ValueError("撤单参数已变更或已发起撤销。")
                 write_review(conn, {"plan": plan, "request_id": value["id"]}, at, claim_key)
                 record_mutation(conn, value, at)
@@ -1009,6 +1019,11 @@ def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 at = datetime.now(timezone.utc)
+                if automatic:
+                    from .jd_desktop_control import request_current
+
+                    if not request_current(conn, value):
+                        raise LimitBuyError('自动挂撤已关闭或已重新开启，请使用新的分析建议。')
                 latest = current_plan(conn, value["bank"], value["advice_id"], value["order_index"], at,
                                       kind=kind, automatic=automatic)
                 if plan != latest or review_state(conn).get("id") != value["id"]:
