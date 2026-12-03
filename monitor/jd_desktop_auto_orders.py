@@ -51,6 +51,11 @@ def matches_pending(request, pending):
 def reconcile(store, bank, now):
     mutation = store.get_state(MUTATION_PREFIX + bank)
     if not mutation or mutation.get("verified_at"):
+        if mutation and mutation.get('verification_result') == 'removed_from_waiting_list':
+            from .jd_desktop_submission import record_cancelled_submission
+
+            with store.conn:
+                record_cancelled_submission(store.conn, bank, mutation)
         return True
     account = next(iter(accounts(store.conn, now, include_advice=False, selected_bank=bank)), {})
     pending = account.get("pending_orders") or {}
@@ -68,6 +73,11 @@ def reconcile(store, bank, now):
         result = "removed_from_waiting_list"
     verified = {**mutation, "verified_at": seen.isoformat(), "verification_result": result}
     store.set_state(MUTATION_PREFIX + bank, verified)
+    if result == 'removed_from_waiting_list':
+        from .jd_desktop_submission import record_cancelled_submission
+
+        with store.conn:
+            record_cancelled_submission(store.conn, bank, verified)
     if mutation.get('batch_id'):
         from .jd_desktop_batch import observe
 
@@ -134,7 +144,7 @@ def select_plan(conn, bank, advice_id, raw, now):
         except ValueError:
             reason = "plan_unverified"
             continue
-        if limit_confirmed(conn, bank, plan):
+        if limit_confirmed(conn, bank, plan, advice_id=advice_id, now=now):
             reason = "order_already_sent"
             continue
         if payment_pin(bank) is None:
