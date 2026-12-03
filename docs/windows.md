@@ -86,6 +86,8 @@ npm --prefix frontend ci
 
 ## 支付凭据
 
+**支付密码保存在当前 Windows 用户的「凭据管理器 → Windows 凭据 → 普通凭据」中。** 浙商凭据地址为 `Trade-Accumulated-Gold-CN/JDPay/zheshang`。
+
 仅自动条件单或连接层条件单确认功能需要。即时买卖预填的最终提交仍由本人完成。
 
 1. 打开 Windows「控制面板 → 用户账户 → 凭据管理器」。也可运行 `control.exe /name Microsoft.CredentialManager`。

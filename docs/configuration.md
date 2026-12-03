@@ -63,6 +63,19 @@ PUSHPLUS_TOKEN=<自己的PushPlus token>
 
 在 `.env` 配置 `PUSHPLUS_TOKEN` 或 `SERVERCHAN_SENDKEY`，都填写时优先 PushPlus。token 从自己的服务账号获取；不要写入代码、前端、截图或提交记录。
 
+### 手机微信开通 PushPlus
+
+**接收通知的手机也必须完成 PushPlus 微信接收端的开通。** 本项目使用 PushPlus 的 `wechat` 公众号渠道，只有电脑填 token 还不能保证手机收到。
+
+1. 在接收通知的手机微信中关注官方服务号「pushplus 推送加」，也可从 [PushPlus 官网](https://www.pushplus.plus/) 的入口扫码关注。
+2. 用该微信登录 PushPlus 个人中心，确认当前账号绑定的是要接收通知的微信；取这个账号自己的 token，填入运行机器 `.env` 的 `PUSHPLUS_TOKEN`。
+3. 按平台要求完成账号开通与实名认证。官方目前要求实名后才能调用发送接口，具体流程和额度以个人中心为准。见 [官方接收排查说明](https://www.pushplus.plus/doc/help/message.html)。
+4. 在服务号菜单「功能 → 个人中心 → 功能设置」（或「消息开关」）确认允许发送、接收消息，见 [官方收发设置](https://www.pushplus.plus/doc/function/setting.html)。
+5. 在微信中打开该服务号的设置，进入「通知消息管理」，开启「接收通知」及需要的通知类别。菜单名称以当前微信界面为准；如需锁屏或声音提醒，还要检查手机系统给微信的通知权限。
+6. 完成本项目下述订阅和发送设置后，先查看发送记录，再在手机服务号里核对消息。若要独立验证渠道，可本人使用 PushPlus 官网的「试一试」，不必用真实交易测试通知。
+
+改用 Server酱时，应在 [Server酱官网](https://sct.ftqq.com/) 按所选通道绑定接收微信，并填写该账号的 SendKey；PushPlus 的手机关注与 token 不替代另一渠道的绑定。
+
 配置渠道后仍需在看板通知页开启对应模型的真实银行建议或分析摘要订阅。Windows 还需启动时带 `-EnableNotifications`；Linux 的常驻命令不得带 `--dry-run`。完整规则及发送结果解释见 [微信通知](usage.md#微信通知)。
 
 ## 代理与网络
