@@ -6,6 +6,7 @@ import {
   onMounted,
   onActivated,
 } from "vue";
+import { currentModelControls } from "../../features/analysis/models.js";
 import Card from "../../components/Card.vue";
 import {
   pending,
@@ -14,6 +15,9 @@ import {
   manualAnalysis,
 } from "../../composables/dashboard";
 const props = defineProps({ data: Object });
+const codexControls = computed(() =>
+  currentModelControls(props.data.model_controls),
+);
 const manualPending = (c) => ["queued", "running"].includes(c.manual?.status);
 const manualDisabled = (c) =>
   pending["manual:" + c.key] ||
@@ -26,9 +30,9 @@ onActivated(() => emit("ready"));
 </script>
 <template>
   <div class="page-stack">
-    <Card title="AI 分析控制" subtitle="模型独立分析，关闭后隐藏相关数据"
-      ><div class="grid-2">
-        <div v-for="c in data.model_controls" :key="c.key">
+    <Card title="AI 分析控制" subtitle="Codex 分析与运行控制"
+      ><div class="control-models">
+        <div v-for="c in codexControls" :key="c.key">
           <div class="row">
             <strong class="grow">{{ c.name }}</strong
             ><span class="tag">{{ c.enabled ? "已开启" : "已关闭" }}</span
@@ -38,7 +42,7 @@ onActivated(() => emit("ready"));
               role="switch"
               :aria-label="c.name + ' 分析'"
               :aria-checked="!!c.enabled"
-              :disabled="pending['model:' + c.key]"
+              :disabled="data.preview || pending['model:' + c.key]"
               @click="toggleModel(c.key, !c.enabled)"
             >
               {{ c.enabled ? "关闭模型" : "开启模型" }}
@@ -46,19 +50,21 @@ onActivated(() => emit("ready"));
           </div>
           <div v-if="c.enabled" class="row" style="margin-top: 10px">
             <button
-              class="chip-btn"
+              class="btn-primary"
               :aria-label="c.name + ' 立即分析'"
-              :disabled="manualDisabled(c)"
+              :disabled="data.preview || manualDisabled(c)"
               @click="manualAnalysis(c.key)"
             >
               {{
-                manualPending(c)
-                  ? c.manual.status === "running"
-                    ? "手动分析中"
-                    : "手动请求已排队"
-                  : c.runtime?.running || c.runtime?.queued
-                    ? "排队分析"
-                    : "立即分析"
+                data.preview
+                  ? "样稿不可执行"
+                  : manualPending(c)
+                    ? c.manual.status === "running"
+                      ? "手动分析中"
+                      : "手动请求已排队"
+                    : c.runtime?.running || c.runtime?.queued
+                      ? "排队分析"
+                      : "立即分析"
               }}
             </button>
           </div>
@@ -103,7 +109,8 @@ onActivated(() => emit("ready"));
         手动触发一次行情与真实账户分析；条件单按账户页挂撤开关处理，休市或无有效报价时等待，不改变自动分析频率。
       </p></Card
     >
-    <Card title="分析节奏与执行规则">
+    <details class="card quiet-details">
+      <summary>分析节奏与执行规则</summary>
       <p class="sub">
         周期复查：{{
           data.cadence?.review_minutes > 0
@@ -124,7 +131,7 @@ onActivated(() => emit("ready"));
         <p class="sub">
           真实账户采用高风险偏好，单次计划损失4%、阶段回撤20%为参考。预算不是必须用满的额度，也不保证损失上限。AI自主评估买卖数量与条件单，执行方式以账户页设置为准。新增买入后需更新账户并复核止盈止损数量。
         </p>
-      </details></Card
-    >
+      </details>
+    </details>
   </div>
 </template>

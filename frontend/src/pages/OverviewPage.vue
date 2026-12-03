@@ -1,144 +1,205 @@
 <script setup>
 import { computed } from "vue";
 import Card from "../components/Card.vue";
-import { navigate, selectView, openBank } from "../composables/dashboard";
+import StatusBadge from "../shared/ui/StatusBadge.vue";
+import { openBank, selectView, navigate } from "../composables/dashboard.js";
+import { accountTotals, latestAdvice } from "../features/accounts/summary.js";
+import {
+  executionHeading,
+  observationTime,
+  automationState,
+} from "../features/execution/presentation.js";
 import {
   num,
-  pct,
-  rate,
+  money,
+  quantity,
+  fmtTime,
   fmtTs,
-  modelNames,
   actions,
   pastDeadline,
-  sourceState,
-  executionStatus,
-} from "../format";
+} from "../format.js";
 const props = defineProps({ data: Object });
-const quote = computed(
-  () => props.data.execution?.quote || props.data.execution?.valuation_quote,
+const rows = computed(() => props.data.live_readonly || []);
+const totals = computed(() => accountTotals(rows.value));
+const latest = computed(() => latestAdvice(rows.value));
+const active = computed(
+  () =>
+    latest.value &&
+    latest.value.connected &&
+    !pastDeadline(latest.value) &&
+    (latest.value.action_status || latest.value.status) === "current",
 );
-const quoteState = computed(() => executionStatus(props.data));
-const current = (a) =>
-  (a.advice_summary || []).filter(
-    (v) =>
-      (v.action_status || v.status) === "current" &&
-      !pastDeadline(v) &&
-      a.connected,
-  );
+const state = computed(() =>
+  automationState(props.data.desktop_auto_orders_control),
+);
+const executions = computed(() =>
+  Object.entries(props.data.desktop_execution || {}),
+);
+const bank = computed(() => latest.value?.bank || rows.value[0]?.bank);
+const quoteAccount = computed(() =>
+  rows.value.find((a) => a.connected && a.quote?.status === "fresh"),
+);
+const quote = computed(() => quoteAccount.value?.quote);
 </script>
 <template>
-  <section id="panel-overview" class="page-stack" data-page-ready="true">
-    <Card title="京东积存金" :subtitle="quoteState.label"
-      ><template #action
-        ><button class="link-btn" @click="selectView('market', 'prices')">
-          金价走势 →
-        </button></template
-      >
-      <div class="overview-price">
-        {{ num(quote?.price) }}<span> 元/克</span>
+  <section
+    id="panel-overview"
+    class="page-stack overview-page"
+    data-page-ready="true"
+  >
+    <div class="page-heading">
+      <div>
+        <div class="eyebrow">账户与执行</div>
+        <h1>总览</h1>
       </div>
-      <div class="sub">
-        京东通用参考报价 ·
-        {{ fmtTs(quote?.quote_at)
-        }}<span v-if="quoteState.note"> · {{ quoteState.note }}</span>
-      </div>
-    </Card>
-    <Card title="真实账户待关注"
-      ><template #action
-        ><button class="link-btn" @click="selectView('strategies', 'live')">
-          真实账户 →
-        </button></template
-      >
-      <div class="grid-2">
-        <article
-          v-for="a in data.live_readonly || []"
-          :key="a.bank"
-          class="overview-bank"
+      <button class="btn-secondary" @click="selectView('strategies', 'live')">
+        查看账户 →
+      </button>
+    </div>
+    <div class="quote-strip">
+      <span class="status-dot"></span
+      ><span>{{ quote ? quoteAccount.name + "金价" : "京东公共参考价" }}</span
+      ><strong
+        >{{
+          num(
+            quote?.sell_price_cny ??
+              data.execution?.quote?.price ??
+              data.execution?.valuation_quote?.price,
+          )
+        }}
+        <small>元/克</small></strong
+      ><span class="sub"
+        >{{
+          fmtTime(
+            quote?.quoted_at ||
+              data.execution?.quote?.quote_at ||
+              data.execution?.valuation_quote?.quote_at,
+          )
+        }}{{ quote ? "" : " · 参考报价" }}</span
+      ><button class="link-btn" @click="selectView('market', 'prices')">
+        走势 →
+      </button>
+    </div>
+    <div class="overview-focus-grid">
+      <Card title="账户盈亏" class="focus-card"
+        ><div
+          class="focus-value"
+          :class="
+            totals.pnl < 0
+              ? 'value-negative'
+              : totals.pnl > 0
+                ? 'value-positive'
+                : ''
+          "
         >
-          <div class="row">
-            <strong class="grow">{{ a.name }}</strong
-            ><span class="tag">{{
-              a.connected
-                ? "已同步"
-                : a.status === "login_required"
-                  ? "需要登录"
-                  : "数据待更新"
-            }}</span>
+          {{ totals.pnl == null ? "待核实" : money(totals.pnl, true) }}
+        </div>
+        <div class="sub">
+          {{ totals.pnlLabel }}<span v-if="!totals.fresh"> · 上次快照</span>
+        </div></Card
+      >
+      <Card title="当前持仓" class="focus-card"
+        ><div class="focus-value">{{ quantity(totals.grams) }}</div>
+        <div class="sub">
+          可卖 {{ quantity(totals.sellable) }} · 已挂
+          {{ totals.pending == null ? "待核实" : totals.pending + " 笔" }}
+        </div></Card
+      >
+      <Card title="最新 AI 结论" class="focus-card"
+        ><template #action
+          ><button
+            v-if="bank"
+            class="link-btn"
+            @click="openBank(bank, 'advice')"
+          >
+            详情 →
+          </button></template
+        >
+        <div class="focus-conclusion">
+          {{ latest ? actions[latest.action] || "待核对" : "等待分析"
+          }}<StatusBadge v-if="latest" :tone="active ? 'neutral' : 'warning'">{{
+            active ? "当前建议" : "需复评"
+          }}</StatusBadge>
+        </div>
+        <p class="brief-line">
+          {{ latest?.summary || "完成账户同步后，在分析页查看最新判断。" }}
+        </p>
+        <div class="sub">
+          {{
+            latest
+              ? fmtTs(latest.created_at) +
+                " · 新增方案 " +
+                (latest.suggested_order_count ?? "未知") +
+                " 笔"
+              : "尚无建议"
+          }}
+        </div></Card
+      >
+      <Card title="挂撤执行结果" class="focus-card"
+        ><template #action
+          ><button
+            v-if="bank"
+            class="link-btn"
+            @click="openBank(bank, 'orders')"
+          >
+            查看 →
+          </button></template
+        >
+        <div class="focus-conclusion execution-headline">
+          {{
+            executions.length
+              ? executionHeading(executions[0][1])
+              : totals.pending == null
+                ? "订单状态待核实"
+                : "已挂 " + totals.pending + " 笔条件单"
+          }}
+        </div>
+        <div class="sub">
+          {{
+            executions.length
+              ? "更新 " + observationTime(executions[0][1])
+              : "实际订单以账户完整明细为准"
+          }}
+        </div>
+      </Card>
+    </div>
+    <details class="card quiet-details overview-more">
+      <summary>账户明细与运行动态</summary>
+      <div class="grid-2">
+        <div v-for="a in rows" :key="a.bank" class="overview-bank">
+          <div class="section-title">
+            <strong>{{ a.name }}</strong
+            ><StatusBadge :tone="a.connected ? 'success' : 'warning'">{{
+              a.connected ? "已同步" : "待更新"
+            }}</StatusBadge>
           </div>
           <p class="sub">
-            京东已挂条件单
+            现金 {{ money(a.cash_cny) }} · 采集 {{ fmtTs(a.fetched_at) }}
+          </p>
+          <button class="link-btn" @click="openBank(a.bank)">持仓明细 →</button>
+        </div>
+        <div>
+          <h3>模型与事件</h3>
+          <p v-for="m in data.model_controls || []" :key="m.key" class="sub">
+            {{ m.name }} ·
             {{
-              a.pending_order_count == null
-                ? "未知"
-                : a.pending_order_count + " 笔"
+              !m.enabled
+                ? "关闭"
+                : m.runtime?.running
+                  ? "分析中"
+                  : m.runtime?.queued
+                    ? "排队中"
+                    : "待命"
             }}
-            · {{ fmtTs(a.fetched_at) }}
           </p>
-          <div v-for="v in current(a)" :key="v.id" class="sub">
-            {{ modelNames[v.analyst] }} · {{ actions[v.action] }}建议 ·
-            待确认条件单方案 {{ v.suggested_order_count }} 笔
-            <div v-if="v.status === 'review_required'">
-              部分建议需核对，详见账户建议。
-            </div>
-            <div>建议截止 {{ fmtTs(v.expires_at) }}</div>
-          </div>
-          <div v-if="!current(a).length" class="sub">
-            暂无当前有效建议，进入账户查看状态。
-          </div>
-          <div class="asset-actions">
-            <button class="link-btn" @click="openBank(a.bank, 'advice')">
-              查看建议 →</button
-            ><button class="link-btn" @click="openBank(a.bank, 'orders')">
-              已挂条件单 →
-            </button>
-          </div>
-        </article>
-      </div></Card
-    >
-    <Card title="模型运行"
-      ><template #action
-        ><button class="link-btn" @click="selectView('ai', 'control')">
-          模型控制 →
-        </button></template
-      >
-      <div class="grid-2">
-        <article
-          v-for="m in (data.model_controls || []).filter((c) => c.enabled)"
-          :key="m.key"
-        >
-          <div class="row">
-            <strong class="grow">{{ m.name }}</strong
-            ><span class="tag">{{
-              m.runtime?.running
-                ? "分析中"
-                : m.runtime?.queued
-                  ? "排队中"
-                  : "已开启"
-            }}</span>
-          </div>
-          <p class="sub">
-            今日分析 {{ m.runs_today || 0 }} / {{ m.daily_cap || 120 }} 轮
+          <p v-for="e in data.hard_events_24h || []" :key="e.title" class="sub">
+            {{ e.time_bj }} {{ e.title }}
           </p>
-        </article>
+          <button class="link-btn" @click="navigate('records')">
+            分析记录 →
+          </button>
+        </div>
       </div>
-      <div class="detail-actions">
-        <button class="link-btn" @click="navigate('records')">
-          分析记录 →
-        </button>
-      </div>
-    </Card>
-    <Card title="近期重要事件"
-      ><template #action
-        ><button class="link-btn" @click="selectView('market', 'calendar')">
-          经济日历 →
-        </button></template
-      >
-      <div v-for="e in data.hard_events_24h || []" :key="e.title + e.time_bj">
-        {{ e.time_bj }} {{ e.title }}
-      </div>
-      <div v-if="!data.hard_events_24h?.length" class="sub">
-        未来24小时暂无已识别重大事件
-      </div></Card
-    >
+    </details>
   </section>
 </template>

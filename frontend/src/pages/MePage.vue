@@ -1,4 +1,5 @@
 <script setup>
+import { automationState } from "../features/execution/presentation.js";
 import Card from "../components/Card.vue";
 import {
   navigate,
@@ -10,8 +11,28 @@ defineProps({ data: Object });
 </script>
 <template>
   <section id="panel-me" class="page-stack" data-page-ready="true">
-    <Card title="我的"
+    <div class="page-heading">
+      <div>
+        <div class="eyebrow">偏好与运行</div>
+        <h1>设置</h1>
+      </div>
+    </div>
+    <Card title="运行设置"
       ><div class="menu-list">
+        <button
+          v-if="data.desktop_auto_orders_control"
+          @click="selectView('strategies', 'live')"
+        >
+          <span
+            >自动挂撤设置<span class="sub"
+              >{{
+                data.desktop_auto_orders_control.enabled ? "已开启" : "已关闭"
+              }}
+              · {{ automationState(data.desktop_auto_orders_control).label }} ·
+              在账户页管理</span
+            ></span
+          ><span>›</span>
+        </button>
         <button @click="selectView('notifications', 'settings')">
           <span
             >微信通知<span class="sub"

@@ -26,8 +26,33 @@ def live_summary(account):
                     and stamp(p.get('expires_at')) and stamp(p['expires_at'])>now
                     and (p.get('execution_progress') or {}).get('status','not_observed')=='not_observed')
         result['advice_summary'].append({**{k:advice.get(k) for k in ('id','analyst','created_at','expires_at','status','action_status','action')},
+                                        'summary':(advice.get('reason') or '')[:160],
+                                        'cancel_order_count':sum(p.get('action') in ('cancel','replace') for p in advice.get('order_management',[])),
                                         'suggested_order_count':pending if advice.get('action_status',advice.get('status'))=='current' else 0})
     return result
+
+
+def desktop_execution(conn, settings, bank=None):
+    """Small presentation-only execution snapshots; never calls or configures the worker."""
+    if getattr(settings, 'jd_live_source', 'web') != 'desktop':
+        return {}
+    from .web import get_state
+    from .jd_desktop_control import status
+    from .jd_desktop_auto_orders import STATE_KEY, MUTATION_PREFIX
+    automatic = get_state(conn, STATE_KEY) or {}
+    request = get_state(conn, 'jd_desktop_review') or {}
+    banks = [bank] if bank else list((automatic.get('banks') or {}).keys())
+    if not bank and request.get('bank') and request['bank'] not in banks:
+        banks.append(request['bank'])
+    values = {}
+    for key in banks:
+        mutation = get_state(conn, MUTATION_PREFIX + key) or {}
+        fields = ('id','advice_id','order_index','action','status','requested_at','started_at','finished_at',
+                  'message','returned_home','order_submitted','order_removed_from_pending','plan')
+        values[key] = {'automatic':automatic.get('banks', {}).get(key),
+                       'request':{k:request.get(k) for k in fields if k in request} if request.get('bank') == key else None,
+                       'observation':{k:mutation.get(k) for k in ('id','action','plan','claimed_at','verified_at','verification_result') if k in mutation}}
+    return {'desktop_auto_orders_control':status(conn), 'desktop_execution':values}
 
 
 def message_history(conn,settings):
@@ -70,6 +95,9 @@ def message_history(conn,settings):
 
 def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
     from .web import get_state,ai_section
+    if getattr(settings, 'jd_live_source', 'web') == 'desktop':
+        from .jd_desktop_control import status as control_status
+        result['desktop_auto_orders_control'] = control_status(conn)
     if page=='strategies' and (view.endswith('-list') or view.startswith(('live/','simulation/'))):
         if view.startswith('live/'):
             _,bank,section=view.split('/')
@@ -86,7 +114,7 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
                 value['advice']=[{**a,'presentation':presentation(a)} for a in account.get('advice',[])]
             elif section=='orders':
                 value.update(pending_orders=account.get('pending_orders'),order_history=account.get('order_history'),
-                             advice=[{k:a.get(k) for k in ('id','analyst','created_at','expires_at','status','action_status','schema_version','action','order_management','review_conditions','execution_progress')} for a in account.get('advice',[])])
+                             advice=[{k:a.get(k) for k in ('id','analyst','created_at','expires_at','status','action_status','schema_version','lifecycle_status','action','order_management','review_conditions','execution_progress')} for a in account.get('advice',[])])
             else:
                 value.update({k:account.get(k) for k in ('order_history','holding_details','closed_positions','recent_trade')})
                 value['advice_history']=sorted(account.get('advice',[])+account.get('advice_history',[]),key=lambda a:a['id'],reverse=True)
@@ -95,10 +123,8 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
             result.update(account_view='live',bank_view=section,live_account=value)
             result['live_readonly_sync']=get_state(conn,'jd_live_sync_status') or {}
             result['live_readonly_refresh']=get_state(conn,'jd_live_refresh') or {}
+            result.update(desktop_execution(conn, settings, bank))
             if getattr(settings, 'jd_live_source', 'web') == 'desktop':
-                from .jd_desktop_control import status as execution_status
-
-                result['desktop_auto_orders_control'] = execution_status(conn)
                 from .jd_desktop_auto_orders import MUTATION_PREFIX, STATE_KEY as AUTO_ORDER_STATE
                 from .jd_desktop_prefill import STATE_KEY
                 prefill = get_state(conn, STATE_KEY) or {}
@@ -137,6 +163,7 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
         if mode=='live':
             result.update(live_readonly=[live_summary(a) for a in rows],live_readonly_sync=get_state(conn,'jd_live_sync_status') or {},
                           live_readonly_refresh=get_state(conn,'jd_live_refresh') or {})
+            result.update(desktop_execution(conn, settings))
         else:
             data=summaries(conn,settings,price) if enabled(settings) and exists(conn) else []
             result['leaderboard']=[{k:a.get(k) for k in PORTFOLIO_FIELDS} for a in data]
@@ -171,6 +198,7 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
         else:result['notifications']['messages']=message_history(conn,settings)
         return True
     if page=='me':
+        result.update(desktop_execution(conn, settings))
         result['preferences']={'notification_configured':bool(settings.pushplus_token or settings.serverchan_sendkey),
                                'channel':'PushPlus' if settings.pushplus_token else 'Server酱' if settings.serverchan_sendkey else None}
         return True
@@ -179,6 +207,7 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
         result['execution']={'quote':quote,'valuation_quote':valuation,'ready':quote is not None,'status':snap.get('jd_quote_status')}
         result['snapshot']={k:snap.get(k) for k in ('ts','market_open','jd_session')}
         result['live_readonly']=[live_summary(a) for a in live_accounts(conn)]
+        result.update(desktop_execution(conn, settings))
         data=summaries(conn,settings,price) if enabled(settings) and exists(conn) else []
         result['comparison']={'models':_totals(conn,settings,data)}
         plans=_plans(conn,settings)

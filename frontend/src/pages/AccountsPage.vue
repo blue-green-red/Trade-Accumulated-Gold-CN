@@ -11,6 +11,6 @@ const resolve = (view, data) => (view.startsWith("live/") ? bank : live);
     page="strategies"
     :views="accountViews"
     :resolve="resolve"
-    :hide-tabs="accountView.includes('/')"
+    :hide-tabs="accountView.includes('/') || accountViews.length === 1"
   />
 </template>

@@ -1,128 +1,131 @@
 <script setup>
-import { onMounted, onActivated } from "vue";
+import { onMounted, onActivated, computed } from "vue";
 import Card from "../../components/Card.vue";
 import LiveSync from "../../components/LiveSync.vue";
-import { openBank } from "../../composables/dashboard";
-import {
-  money,
-  quantity,
-  fmtTs,
-  actions,
-  modelNames,
-  pastDeadline,
-} from "../../format";
-defineProps({ data: Object });
+import StatusBadge from "../../shared/ui/StatusBadge.vue";
+import { openBank } from "../../composables/dashboard.js";
+import { automationState } from "../../features/execution/presentation.js";
+import { money, quantity, fmtTs, actions, pastDeadline } from "../../format.js";
+const props = defineProps({ data: Object });
 const emit = defineEmits(["ready"]);
 onMounted(() => emit("ready"));
 onActivated(() => emit("ready"));
-const states = {
-  fresh: "已同步",
-  stale: "账户快照待更新",
-  login_required: "需要京东登录",
-  unavailable: "查询失败",
-  not_checked: "待首次同步",
-};
-const adviceStatus = (a, v) =>
-  pastDeadline(v)
-    ? "建议已到期"
-    : !a.connected
-      ? "账户数据待更新"
-      : {
-          current: "当前账户建议",
-          review_required:
-            v.action_status === "current" ? "部分建议需核对" : "建议需核对",
-          account_changed: "账户变化，待复评",
-          expired: "建议已到期",
-        }[v.status] || "待更新";
+const control = computed(() => props.data.desktop_auto_orders_control);
+const state = computed(() => automationState(control.value));
 </script>
 <template>
   <div class="page-stack">
-    <LiveSync :data="data" />
-    <div
-      :class="(data.live_readonly || []).length > 1 ? 'grid-2' : 'page-stack'"
-    >
+    <div class="page-heading">
+      <div>
+        <div class="eyebrow">真实资产 · 分银行核对</div>
+        <h1>我的账户</h1>
+      </div>
+    </div>
+    <section v-if="control" class="automation-entry">
+      <div>
+        <strong
+          >AI 自动挂撤单 · {{ control.enabled ? "已开启" : "已关闭" }}</strong
+        >
+        <div class="sub">{{ state.label }} · 本机全部银行</div>
+      </div>
+      <button
+        v-if="data.live_readonly?.length"
+        class="btn-secondary"
+        @click="openBank(data.live_readonly[0].bank, 'orders')"
+      >
+        管理自动挂撤 →
+      </button>
+    </section>
+    <div class="grid-2 account-grid">
       <Card
         v-for="a in data.live_readonly || []"
         :key="a.bank"
         :title="a.name"
-        :subtitle="`${states[a.status] || '待同步'} · ${fmtTs(a.fetched_at)}`"
-      >
-        <div v-if="!a.connected" class="notice warn">
+        :subtitle="fmtTs(a.fetched_at)"
+        ><template #action
+          ><StatusBadge :tone="a.connected ? 'success' : 'warning'">{{
+            a.connected
+              ? "已同步"
+              : a.status === "login_required"
+                ? "需要登录"
+                : "数据待更新"
+          }}</StatusBadge></template
+        >
+        <div v-if="!a.connected" class="inline-error">
           {{
             a.fetched_at
-              ? "当前保留上次快照，等待恢复采集。"
-              : "尚未接通，持仓与资金未知。"
+              ? "保留上次快照，等待恢复采集。"
+              : "账户未接通，持仓与余额未知。"
           }}
         </div>
-        <div class="mini-stats">
-          <div class="mini-stat">
-            <div class="l">黄金持仓</div>
-            <div class="v">{{ quantity(a.total_grams) }}</div>
-          </div>
-          <div class="mini-stat">
-            <div class="l">
-              {{
-                a.cash_source === "user_declared_full_position"
-                  ? "可用现金 · 用户声明"
-                  : "电子户可用现金"
-              }}
-            </div>
-            <div class="v">{{ money(a.cash_cny) }}</div>
-          </div>
-          <div class="mini-stat">
-            <div class="l">浮动盈亏估算 · 未扣卖费</div>
-            <div class="v">{{ money(a.holding_pnl_cny, true) }}</div>
-          </div>
+        <div class="account-primary">
+          <div class="eyebrow">黄金持仓</div>
+          <strong>{{ quantity(a.total_grams) }}</strong
+          ><span class="sub">可卖 {{ quantity(a.sellable_grams) }}</span>
         </div>
-        <div class="sub">
-          可卖 {{ quantity(a.sellable_grams) }} · 冻结
-          {{ quantity(a.frozen_grams) }}
-        </div>
-        <div class="live-quote">
-          <strong
-            >已挂条件单
-            {{
+        <div class="account-metrics">
+          <div>
+            <span>持仓收益</span
+            ><strong
+              :class="
+                a.holding_pnl_cny < 0
+                  ? 'value-negative'
+                  : a.holding_pnl_cny > 0
+                    ? 'value-positive'
+                    : ''
+              "
+              >{{ money(a.holding_pnl_cny, true) }}</strong
+            >
+          </div>
+          <div>
+            <span>可用现金</span><strong>{{ money(a.cash_cny) }}</strong>
+          </div>
+          <div>
+            <span>京东已挂条件单</span
+            ><strong>{{
               a.pending_order_count == null
-                ? "未知"
+                ? "待核实"
                 : a.pending_order_count + " 笔"
-            }}</strong
-          >
-          <div class="sub">已提交京东的条件单，与 AI 尚未执行的方案分开。</div>
-        </div>
-        <div v-for="v in a.advice_summary || []" :key="v.id" class="live-quote">
-          <strong
-            >{{ modelNames[v.analyst] }} · {{ actions[v.action] }}建议</strong
-          >
-          <div class="sub">
-            {{ adviceStatus(a, v) }} · {{ fmtTs(v.created_at) }}
-          </div>
-          <div class="sub">
-            本轮新增条件单方案
-            {{ pastDeadline(v) ? 0 : v.suggested_order_count }} 笔 ·
-            执行进度见详情
+            }}</strong>
           </div>
         </div>
-        <div v-if="!a.advice_summary?.length" class="sub">
-          尚未生成真实建议，等待已开启模型分析。
-        </div>
-        <div class="detail-actions">
-          <button
-            v-if="data.live_readonly_sync?.source === 'desktop'"
-            class="chip-btn"
-            @click="openBank(a.bank, 'orders')"
+        <div
+          v-for="v in a.advice_summary || []"
+          :key="v.id"
+          class="advice-teaser"
+        >
+          <span class="eyebrow">最新 AI 建议 · {{ fmtTs(v.created_at) }}</span
+          ><strong
+            >{{ actions[v.action] || "待核实"
+            }}<span
+              v-if="
+                pastDeadline(v) ||
+                !a.connected ||
+                (v.action_status || v.status) !== 'current'
+              "
+              class="sub"
+            >
+              · 需复评</span
+            ></strong
           >
-            自动挂撤设置 →
-          </button>
-          <button class="chip-btn" @click="openBank(a.bank, 'advice')">
-            AI建议 →</button
-          ><button class="chip-btn" @click="openBank(a.bank, 'orders')">
-            条件单 →</button
-          ><button class="link-btn" @click="openBank(a.bank)">持仓详情 →</button
+          <p class="brief-line">{{ v.summary || "进入详情查看判断依据。" }}</p>
+        </div>
+        <div class="account-actions">
+          <button class="btn-secondary" @click="openBank(a.bank, 'orders')">
+            条件单与执行 →</button
+          ><button class="link-btn" @click="openBank(a.bank, 'advice')">
+            查看建议</button
+          ><button class="link-btn" @click="openBank(a.bank)">持仓明细</button
           ><button class="link-btn" @click="openBank(a.bank, 'records')">
-            记录 →
+            记录
           </button>
         </div>
       </Card>
     </div>
+    <div v-if="!data.live_readonly?.length" class="empty-state card">
+      <strong>尚未取得银行账户</strong>
+      <p class="sub">账户数据暂不可用，持仓与余额保持未知。</p>
+    </div>
+    <LiveSync :data="data" />
   </div>
 </template>

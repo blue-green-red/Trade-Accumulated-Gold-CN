@@ -6,11 +6,17 @@ import {
   onMounted,
   onActivated,
 } from "vue";
+import {
+  supportedModel,
+  currentModelControls,
+} from "../../features/analysis/models.js";
 import Card from "../../components/Card.vue";
 import { navigate, selectView } from "../../composables/dashboard";
 import { rate, fmtTs, bias, actions, safeUrl } from "../../format";
 const props = defineProps({ data: Object });
-const analysts = computed(() => props.data.ai?.analysts || []);
+const analysts = computed(() =>
+  (props.data.ai?.analysts || []).filter((v) => v.analyst === supportedModel),
+);
 const publicOpen = ref({});
 const PublicAdvicePreview = defineAsyncComponent(
   () => import("../../components/PublicAdvicePreview.vue"),
@@ -24,15 +30,7 @@ onActivated(() => emit("ready"));
 </script>
 <template>
   <div class="page-stack">
-    <div v-if="analysts.length >= 2" class="notice info">
-      两个 AI：短期{{
-        analysts[0].bias_short === analysts[1].bias_short ? "一致" : "分歧"
-      }}，中长期{{
-        analysts[0].bias_long === analysts[1].bias_long ? "一致" : "分歧"
-      }}
-      · 两模型独立判断，概率用于预测评估
-    </div>
-    <div v-if="analysts.length" class="grid-2">
+    <div v-if="analysts.length" class="control-models">
       <Card
         v-for="v in analysts"
         :key="v.analyst"
@@ -145,9 +143,14 @@ onActivated(() => emit("ready"));
     <Card v-else title="最新分析"
       ><div class="empty">
         {{
-          data.ai?.enabled
-            ? "等待首次分析，满足价格变化、事件或兜底条件时排队"
-            : "分析后端尚未就绪，请到模型控制查看状态"
+          currentModelControls(data.model_controls).length &&
+          currentModelControls(data.model_controls).every((c) => !c.enabled)
+            ? "Codex 已关闭，请到模型控制开启"
+            : data.ai?.enabled === true
+              ? "等待首次分析，满足价格变化、事件或兜底条件时排队"
+              : data.ai?.enabled === false
+                ? "分析后端尚未就绪，请到模型控制查看状态"
+                : "尚未取得分析数据，请刷新重试"
         }}
       </div></Card
     >

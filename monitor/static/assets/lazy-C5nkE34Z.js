@@ -1,0 +1,1 @@
+import{f as e}from"./runtime-core.esm-bundler-CA7BC8HJ.js";import{n as t,r as n}from"./index-DjM_j_yx.js";var r=r=>e({loader:r,loadingComponent:n,errorComponent:t,delay:100,timeout:15e3});export{r as t};

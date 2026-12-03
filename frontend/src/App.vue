@@ -24,7 +24,10 @@ import {
   theme,
   setTheme,
   restoreScroll,
+  openBank,
+  selectView,
 } from "./composables/dashboard";
+import { automationState } from "./features/execution/presentation.js";
 import Icon from "./components/Icon.vue";
 import LoadingPage from "./components/LoadingPage.vue";
 import ChunkError from "./components/ChunkError.vue";
@@ -104,9 +107,34 @@ onUnmounted(() => {
 });
 </script>
 <template>
+  <aside class="app-sidebar" aria-label="主导航">
+    <div class="sidebar-brand">
+      <i class="logo-mark"></i>
+      <div>积存金<span>账户与交易研究</span></div>
+    </div>
+    <nav>
+      <button
+        v-for="[key, label] in tabs"
+        :key="key"
+        class="sidebar-link"
+        :aria-current="navPage === key ? 'page' : undefined"
+        @click="navigate(key)"
+      >
+        <Icon :name="key" /><span>{{ label }}</span>
+      </button>
+    </nav>
+    <div class="sidebar-bottom">
+      <span v-if="header?.preview" class="tag">演示状态</span>
+      <span class="status-dot"></span>真实账户 · 独立核实
+    </div>
+  </aside>
   <header class="app-header">
     <div class="header-inner">
-      <div class="logo"><i class="logo-mark"></i><span>积存金看板</span></div>
+      <div class="logo">
+        <i class="logo-mark"></i
+        ><span>{{ header?.preview ? "样稿 · 不执行" : "积存金看板" }}</span>
+      </div>
+      <span class="header-page-label">{{ pageNames[navPage] }}</span>
       <nav class="tabs-top" role="tablist" aria-label="页面">
         <button
           v-for="[key, label] in tabs"
@@ -156,6 +184,32 @@ onUnmounted(() => {
           {{ { auto: "◐", light: "☀", dark: "☾" }[theme] }}
         </button>
       </div>
+    </div>
+    <div v-if="header?.desktop_auto_orders_control" class="header-execution">
+      <span
+        class="status-dot"
+        :class="header.desktop_auto_orders_control.enabled ? 'is-on' : ''"
+      ></span
+      ><span
+        >自动挂撤{{
+          header.desktop_auto_orders_control.enabled ? "开启" : "关闭"
+        }}</span
+      ><span class="sub">{{
+        automationState(header.desktop_auto_orders_control).label
+      }}</span
+      ><button
+        class="link-btn"
+        @click="
+          header.live_account?.bank || header.live_readonly?.[0]?.bank
+            ? openBank(
+                header.live_account?.bank || header.live_readonly[0].bank,
+                'orders',
+              )
+            : selectView('strategies', 'live')
+        "
+      >
+        管理 →
+      </button>
     </div>
   </header>
   <main>

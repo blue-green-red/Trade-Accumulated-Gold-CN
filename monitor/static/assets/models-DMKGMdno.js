@@ -1,0 +1,1 @@
+var e=`codex`,t=(t=[])=>t.filter(t=>t.key===e);export{e as n,t};

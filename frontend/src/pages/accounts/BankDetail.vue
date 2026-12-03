@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onActivated } from "vue";
 import { selectView, openBank } from "../../composables/dashboard";
+import AutomationControl from "../../features/execution/AutomationControl.vue";
 import { lazy } from "../../lazy";
 const LiveAccounts = lazy(() => import("../../components/LiveAccounts.vue"));
 const props = defineProps({ data: Object });
@@ -27,6 +28,13 @@ const views = [
     >
       ‹ 返回真实账户
     </button>
+    <div class="page-heading">
+      <div>
+        <div class="eyebrow">真实账户</div>
+        <h1>{{ data.live_account?.name || "账户详情" }}</h1>
+      </div>
+    </div>
+    <AutomationControl :control="data.desktop_auto_orders_control" />
     <nav
       v-if="data.live_account"
       class="market-subnav"
@@ -46,16 +54,6 @@ const views = [
     <div v-if="!data.live_account" class="empty">
       此真实账户已停用或暂不可用，请返回真实账户列表。
     </div>
-    <p v-if="data.live_account?.risk_profile" class="sub">
-      {{ data.live_account.risk_profile.name || "高风险" }}建议参考 ·
-      单次计划风险 {{ data.live_account.risk_profile.trade_risk_pct }}% ·
-      回撤参考线 {{ data.live_account.risk_profile.drawdown_limit_pct }}% ·
-      {{
-        data.desktop_auto_orders_control
-          ? "条件单执行方式见下方设置"
-          : "需你确认执行"
-      }}
-    </p>
     <LiveAccounts
       v-if="data.live_account"
       :data="wrapped"

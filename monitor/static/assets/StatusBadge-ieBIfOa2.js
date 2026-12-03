@@ -1,0 +1,1 @@
+import{J as e,a as t,b as n,c as r,v as i}from"./runtime-core.esm-bundler-CA7BC8HJ.js";var a={__name:`StatusBadge`,props:{tone:{type:String,default:`neutral`}},setup(a){return(o,s)=>(i(),r(`span`,{class:e([`status-badge`,`status-`+a.tone])},[s[0]||=t(`span`,{class:`status-dot`,"aria-hidden":`true`},null,-1),n(o.$slots,`default`)],2))}};export{a as t};
