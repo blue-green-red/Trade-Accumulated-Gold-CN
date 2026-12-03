@@ -1,0 +1,121 @@
+# 开发、验证与历史复盘
+
+[返回 README](../README.md) · [配置](configuration.md) · [运维](operations.md) · [公众页面](public-site.md)
+
+## 代码职责
+
+Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩展共用输入、校验和存储，只把平台交互放入各自适配层。
+
+| 文件／模块 | 职责 |
+|---|---|
+| `monitor/__main__.py` | 共用监控、事件消费、模型队列与通知调度 |
+| `monitor/config.py` | `.env`、环境变量与默认配置 |
+| `monitor/ai.py`、`monitor/codex_runtime.py` | 模型调用、结构化输出和提示词组装 |
+| `monitor/ai_inputs.py`、`monitor/history_tool.py` | 输入精简与模型只读查询工具 |
+| `monitor/jd_live_sync.py` | 共用采集入口，按 `web/desktop` 选择来源；桌面工作串行处理 |
+| `monitor/jd_live_readonly.py` | 银行启用、账户快照、时效、版本和模型输入 |
+| `monitor/jd_live_advice.py` 及 `jd_live_*` | 建议结构、策略、风险、路径、订单与复评校验 |
+| `monitor/jd_desktop.py` | Windows 窗口、UI 读取、导航及请求处理 |
+| `monitor/jd_desktop_limit_buy.py` | 五类桌面条件单的共用预填与确认校验 |
+| `monitor/jd_desktop_cancel.py` | 精确识别待成交与撤销指定委托 |
+| `monitor/jd_desktop_auto_orders.py` | 自动挂撤调度、提交认领和刷新核对 |
+| `monitor/jd_desktop_batch.py` | 同轮两笔新单的串行延续与中止判断 |
+| `monitor/jd_desktop_credentials.py` | 当前 Windows 用户的普通凭据读取 |
+| `monitor/jd_remote_browser.py`、`jd_readonly_probe.py` | Linux 登录恢复与独立只读诊断 |
+| `monitor/jd_live_notice*.py`、`notification_control.py` | 真实建议通知、两小时提醒和订阅 |
+| `monitor/web.py` | 私人认证、页面 API、公共接口与静态资源 |
+| `frontend/src/` | 私人 Vue 看板 |
+| `frontend/public-app/` | 公众 Vue 页面，独立构建 |
+| `scripts/start_desktop.ps1`、`deploy/` | 平台启动与服务部署 |
+
+两个平台共用 SQLite 表、建议结构、费用与资金规则、复评、通知和前端。Windows 不应复制一套交易策略，Linux 不应依赖 Windows UI；订单类型与参数应与 Schema、提示词、连接层同步。
+
+## 提示词与数据输入
+
+`live_only` 完整分析在 `monitor/ai.py` 组装四层：任务与优先级、信息输入、交易策略、输出要求。真实账户文字常量在 `monitor/jd_live_advice.py`，公众提示和 Schema 在 `monitor/public_ai.py`。桌面自动条件单能力通过专用策略／输出规则加入，避免复制共用策略。
+
+策略按防踏空、防卖飞、止亏、止盈比较机会及费用后的结果；风险预算是参考，不代替买入优势。真实账户日线研究由模型自行选择证据跨度与交易日数，不把采集频率当持仓期限。
+
+模型可在预算内补搜公开资料、核实网页并调用只读历史工具。当前真实账户历史取证重点为浙商当天分时与黄金 9999 已完成日 K，查询结果有单次及单轮体积上限；不把本地逐笔报价整库塞入提示词。历史取证、风险检查和执行参数分别处理。
+
+修改前先查现有层次，优先替换或精简规则。仅变更调度或状态机时，无需追加 AI 提示。动态校验、资金、订单上限与回执应由程序完成；不能靠提示词保证实际执行成功。
+
+## 前端构建与发布
+
+构建环境用 Node.js 22.12+，安装依赖后可分别构建私人页或两套页面：
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend test
+npm --prefix frontend run build
+# 要同时更新公众页时，改用：npm --prefix frontend run build:all
+```
+
+构建产物先进入 `frontend/dist/` 与 `frontend/dist-public/`。后端 API 同时变化时，先升级后端、完成表结构初始化并验证兼容接口，然后发布：
+
+```bash
+python scripts/deploy_frontend.py
+```
+
+这里的 `python` 使用相应平台虚拟环境。脚本默认发布私人构建；如果公众构建目录存在，也一并发布。若只构建私人页但留有旧 `dist-public`，不要误以为旧目录是这次新构建。也可用 `--source`、`--target` 显式发布单套，示例见 [公众页发布](public-site.md#构建与发布)。
+
+发布先复制带指纹的资源，最后原子替换入口并保留旧代码块，避免已打开标签页切页时丢资源。不要手改构建后的 JS，也不要把生产服务指向 Vite 开发服务器。
+
+Windows 使用 Vite 开发服务时直接读取前端源码，仍需正确运行后端；前端热更新不重载 Python 调度与连接层。
+
+## 自动化验证
+
+在仓库根目录，用虚拟环境解释器执行 Python 测试。以下 `python` 替换为 Windows `.\.venv\Scripts\python.exe` 或 Linux `.venv/bin/python`：
+
+```bash
+python -m playwright install chromium
+python -m unittest discover -s tests -v
+npm --prefix frontend test
+```
+
+周末或非交易时段跑依赖开市 fixture 的整套业务用例，可使用：
+
+```bash
+python tests/run_open_market.py
+```
+
+该入口为普通执行 fixture 模拟开市，专门的时段边界用例仍测试真实规则。桌面自动订单回归使用临时数据库和模拟 UI 提交，不把真实挂单作为单元测试；验证凭据时不要输出密码。
+
+`python -m monitor --once` 或 `--once --ai-now` 属于运行命令，可能联网、调用模型并写运行状态，不是离线单元测试。`--dry-run` 仅控制通知。`monitor.benchmark_ai` 和带 `--run` 的研究审计可能调用真实模型、消耗额度，执行前先查看对应模块说明，不能当作免费验证。
+
+## 完整分析归档
+
+正式分析保存原始与精简输入、系统提示、用户消息、实际 Schema、模型配置、代码哈希、工具参数／返回、模型结果、耗时和 token 统计。归档在 SQLite 的 `ai_analysis_archives`／`ai_analysis_artifacts`，gzip 压缩；未完成轮次保留运行／失败状态，不当作成功样本。
+
+归档只覆盖应用实际发送与收到的内容，不包含模型服务内部提示或未返回网页全文。旧轮缺失字段不可用今天的提示词补造。环境凭据不作为模型研究输入，归档会做字段与已配置凭据脱敏，但导出的研究和账户信息仍属私有数据。
+
+只读导出时显式指定数据库，尤其 Windows 库与默认路径不同：
+
+```bash
+python -m monitor.analysis_archive --db monitor/data/desktop/monitor.db --analyst codex --output monitor/data/training/analyses.jsonl
+```
+
+目标文件必须尚不存在，导出不联网或调用模型。Linux 路径按实际修改。执行标签是事后关联结果，应与当时模型输入分开，不把模型回答一律当作正确交易样本。
+
+## 历史复盘
+
+优先复用已有本地历史副本并立即运行现有工具。远端有更新时只读核对和补必要数据，或直接在远端出结果，避免整库重复下载。需要迁移时按 [压缩备份](operations.md#备份与压缩传输) 操作。
+
+`monitor.jd_live_buy_audit` 只读 `Settings().db_path`，**没有 `--db` 参数**。通过进程环境选择副本，下面命令也可用于读取当前库但不会触发模型或真实交易：
+
+```powershell
+# Windows PowerShell：在专用复盘终端设置，路径换为已有历史副本
+$env:GOLD_MONITOR_DB='C:\gold-history\monitor.db'
+.\.venv\Scripts\python.exe -m monitor.jd_live_buy_audit --bank zheshang --model codex --limit 50
+```
+
+```bash
+# Linux：环境变量只作用于本次命令
+GOLD_MONITOR_DB=/path/to/history.db .venv/bin/python -m monitor.jd_live_buy_audit --bank zheshang --model codex --limit 50
+```
+
+支持 `--as-of` 带时区历史截止时间、`--grams` 假设克数，`--limit` 最多 500。Windows 复盘后关闭专用终端，避免把副本路径带入后续手动启动。
+
+项目主要比较 2 小时、4 小时与 1 个交易日，统一费用和有效银行报价并列可估值样本；15 分钟仅诊断短期入场波动。工具还提供自选期限与其他敏感性结果，不能混为同一口径。期限未到、报价缺失、采样不连续、资金未知和不满足起购量应明确保留，不能补造收益。
+
+`monitor.backtest` 是旧规则的历史回测，可能使用行情缓存与外部历史数据，不等同于复现当前模型自主研究。早期性能测量和已停用账户仅供 [历史资料](../README.md#历史资料与来源) 追溯。

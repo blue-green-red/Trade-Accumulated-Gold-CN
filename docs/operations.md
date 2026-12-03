@@ -1,0 +1,110 @@
+# 运维与排障
+
+[返回 README](../README.md) · [Windows 进程管理](windows.md#停止与重启) · [Linux 服务管理](linux.md#更新停止与重启)
+
+## 先确认在检查哪套运行环境
+
+Linux 和 Windows 使用独立进程、独立登录和独立数据库。先核对访问的看板地址，再核对实际进程的仓库路径、配置来源与数据库。远端已有新记录不代表本机已经同步；`git pull` 只更新代码。
+
+| 环境 | 默认数据位置 | 日志 |
+|---|---|---|
+| Windows 启动脚本 | `monitor/data/desktop/monitor.db` | 同目录 `monitor.err.log`、`jd-desktop.err.log`、`web.err.log`、`frontend.err.log` 等 |
+| Linux | `GOLD_MONITOR_DB`，默认 `monitor/data/monitor.db` | `journalctl -u gold-monitor`、`-u gold-jd-sync`、`-u gold-web` |
+
+人工启动或临时修复可能使用带日期的日志名，以实际启动参数为准。Python logging 通常写入标准错误，`.err.log` 中的 INFO 不等于程序报错。虚拟环境 Python 在 Windows 可能表现为父子两个进程，不要只按进程数量判断重复服务。
+
+## 常见问题
+
+| 现象 | 优先检查 | 处理顺序 |
+|---|---|---|
+| Windows 无法采集 | 京东是否运行、已登录且停在**浙商积存金新版主页面**；当前用户会话是否可交互 | 先恢复正确主页，再账户刷新，查看采集状态和日志 |
+| 窗口最小化后失败 | 是否已恢复可读页面、是否还有未知弹窗／锁屏／休眠 | 手动恢复并回新版主页，查看重试结果；不要无限重启 |
+| 在条件单页或买入弹窗卡住 | 是否仍处于执行／支付阶段、是否是可识别窗口 | 等待当前动作核实；未知弹窗由本人处理后回主页，再刷新 |
+| 余额未知 | 电子户余额采集时间与状态，不是绑定银行卡余额 | 发起账户刷新，等待买入页补采；未知不能当成 0 或沿用另一银行资金 |
+| 待成交明细未核实 | 是否新鲜、完整、列表数量一致 | 刷新完整列表，再复评；不要根据旧快照重复补单 |
+| Linux 提示登录失效 | 专用京东会话，不是本机浏览器登录 | 按 Linux 临时浏览器流程续期，再核对采集 |
+| AI 一直不启动 | 模型是否在启动名单中、网页开关、CLI 登录、每日预算、资源与输入准备状态 | 先查诊断和模型日志；Windows 确认带 `-EnableAI` |
+| AI 提示连接代理失败 | 模型代理是否错误指向不存在的本机 7890 | 按配置修正代理并重启监控 |
+| 网页有报价却无余额或订单 | 进程数据库是否一致、是否只完成首页采集 | 核对数据路径，手动刷新完整账户 |
+| 有买入候选却无买单 | 是 `needs_review` 还是正式 `suggested_orders` | 按使用说明区分观察与可执行订单 |
+| 有正式建议但没挂上 | 启动模式、报告是否晚于启动、校验警告、支付凭据、桌面执行状态、两单名额 | 先看具体阻断原因及最新待成交；旧报告被替换后不补挂 |
+| 两笔建议只出现一笔 | 第一笔是否已核实，第二笔是否被新报告替换或最新校验阻止 | 查看批次状态、第二笔参数和停止原因；完整批次规则见使用说明 |
+| 撤单后没有新单 | 撤销是否核实、后续分析是否完成且给出正式新单 | 撤单换新需按新账户复评，不直接沿用旧替换参数 |
+| 已输入密码但看板仍待核实 | 京东是否接受、刷新是否完成 | 对照提交回执、返回主页和完整待成交，不仅看密码窗口 |
+| 未收到微信 | token、订阅、实际发送开关、建议有效性、两小时规则与发送回执 | 先看发送记录，没有事件与发送失败分别处理 |
+| 端口 18080／5173 被占用 | 是否仍有上次启动的本项目服务或其他软件 | 查 PID 与命令行归属，按平台指南停止，勿批量结束所有 Python／Node |
+| `database is locked` | 重复写进程、长事务、并发备份方式 | 核对进程与日志；复用在线 backup，不删 WAL 强行解锁 |
+| 公众页没有新报告 | 本轮公众内容是否通过发布校验、模型是否开启 | 私人分析可能已成功；不从私人摘要补造公众内容 |
+
+## 安全的状态检查
+
+看板「诊断」与账户页面是首选入口。需要命令行时，在仓库根目录使用虚拟环境解释器。以下 `python` 指 Windows 的 `.\.venv\Scripts\python.exe` 或 Linux 的 `.venv/bin/python`，请替换命令开头。
+
+下面命令只读指定数据库，输出采集、分析、桌面流程的状态与时间；不会发起分析、采集或下单。最后一个路径按实际数据库调整：
+
+```bash
+python -c "import sqlite3,json,sys; from pathlib import Path; p=Path(sys.argv[1]).resolve(); c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); keys=('jd_live_sync_status','jd_live_preflight','ai_runtime:codex','jd_desktop_review'); rows=c.execute('SELECT key,value FROM state WHERE key IN (?,?,?,?)',keys); print([(k,{f:v[f] for f in ('status','running','at','started_at','finished_at','advice_id','order_submitted','returned_home') if f in v}) for k,raw in rows for v in [json.loads(raw)]]); c.close()" "monitor/data/desktop/monitor.db"
+```
+
+Linux 日志检查：
+
+```bash
+systemctl status gold-monitor gold-jd-sync gold-web --no-pager
+journalctl -u gold-monitor -u gold-jd-sync -u gold-web -n 100 --no-pager
+```
+
+Windows 日志检查：
+
+```powershell
+Get-Content monitor/data/desktop/monitor.err.log -Tail 60
+Get-Content monitor/data/desktop/jd-desktop.err.log -Tail 60
+```
+
+向他人反馈时提供时间、环境、建议编号、状态及脱敏错误即可，不上传 `.env`、支付凭据、Cookie、浏览器配置或整库。
+
+## 备份与压缩传输
+
+SQLite 使用 WAL。运行中只复制 `monitor.db` 可能遗漏已提交数据，**先用 SQLite 在线 backup 生成一致副本，再压缩副本**。
+
+下面两条中的 `python` 使用上节对应虚拟环境解释器。示例源为 Windows 库，Linux 改为真实数据库路径。目标文件名中的日期仅为示例，重复备份请换名，命令拒绝覆盖已有目标。
+
+```bash
+python -c "import sqlite3,sys; from pathlib import Path; src=Path(sys.argv[1]).resolve(); dst=Path(sys.argv[2]).resolve(); assert src.is_file() and src!=dst; dst.parent.mkdir(parents=True,exist_ok=True); dst.open('xb').close(); a=sqlite3.connect(src.as_uri()+'?mode=ro',uri=True); b=sqlite3.connect(dst); a.backup(b,pages=256,sleep=0.1); print(b.execute('PRAGMA quick_check').fetchone()[0]); b.close(); a.close()" "monitor/data/desktop/monitor.db" "monitor/data/backups/monitor-20261203.db"
+python -c "import gzip,shutil,sys; a=open(sys.argv[1],'rb'); b=gzip.open(sys.argv[2],'xb'); shutil.copyfileobj(a,b); b.close(); a.close()" "monitor/data/backups/monitor-20261203.db" "monitor/data/backups/monitor-20261203.db.gz"
+```
+
+确认校验输出为 `ok`，再传 `.db.gz`。不要把失败留下的空白或半成品当作有效备份。
+
+远端数据需要补到本机时，优先检查已有历史副本，只读核对后补必要范围，避免整库重复下载。确需传库，在远端执行上述 backup 和 gzip，再从个人电脑执行（替换服务器地址和实际备份路径）：
+
+```bash
+scp root@SERVER_IP:/root/Trade-Accumulated-Gold-CN/monitor/data/backups/monitor-20261203.db.gz ./monitor/data/backups/
+```
+
+下载前创建本地目标目录；使用不与已有文件冲突的文件名。压缩后的备份仍含私人账户和分析数据，应按私有数据保管。备份不包含 `.env`、模型登录、京东浏览器会话或 Windows 支付凭据。
+
+## 解压与恢复
+
+先解压到一个新的独立文件，不直接覆盖当前运行库：
+
+```bash
+python -c "import gzip,shutil,sys; a=gzip.open(sys.argv[1],'rb'); b=open(sys.argv[2],'xb'); shutil.copyfileobj(a,b); b.close(); a.close()" "monitor/data/backups/monitor-20261203.db.gz" "monitor/data/backups/monitor-20261203-restored.db"
+python -c "import sqlite3,sys; from pathlib import Path; c=sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); print(c.execute('PRAGMA quick_check').fetchone()[0]); c.close()" "monitor/data/backups/monitor-20261203-restored.db"
+```
+
+校验为 `ok` 后按以下顺序恢复：
+
+1. 停止会访问该库的监控、采集、网页及独立诊断／导出任务，确认进程已退出。
+2. 把当前库和同名 `-wal`、`-shm` 文件作为一组另存保留；不要把旧 WAL 留在新库旁，也不要在运行时删 WAL。
+3. 将已校验恢复副本放到预期路径，设置正确文件权限与运行用户，并确认三个入口均指向该路径。
+4. 首次先关闭自动执行，用采集与看板核对恢复结果，再登录客户端、刷新真实账户，按新分析恢复运行。备份里的旧状态不等于京东当前状态。
+
+Windows 启动脚本固定数据库路径；仅修改 `.env` 的 `GOLD_MONITOR_DB` 不能改变脚本选择。用于离线复盘时无需替换运行库，直接向工具传 `--db` 指定副本。
+
+## 升级与回退原则
+
+按平台指南确认空闲、备份、停止、更新依赖并重启。没有新代码时无需重复重启；有本地修改时先检查差异，不强行覆盖。
+
+数据库结构可能随新版初始化扩展，回退代码不保证旧版能读取新库。保留升级前副本与提交号，隔离核对后再恢复。前端与后端同时变化时先完成后端初始化和兼容验证，再发布新前端。
+
+历史交易、建议与归档保留；不要靠删除数据库、重置模型开关或删执行认领记录解决“单没挂上”，这会破坏审计和去重依据。

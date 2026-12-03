@@ -1,0 +1,148 @@
+# Windows 安装与运行
+
+[返回 README](../README.md) · [共用配置](configuration.md) · [使用说明](usage.md) · [排障](operations.md)
+
+## 客户端必须保持的状态
+
+**京东金融必须保持运行，完成登录，并停在「浙商积存金」的新版主页面。** 这里指能显示浙商实时金价和持仓、并有买入／卖出／条件单入口的产品主页，不是京东金融总首页、旧版积存金页或 K 线详情页。
+
+采集与操作运行在当前已登录的 Windows 用户会话。客户端最小化时，连接层会尝试恢复窗口；最小化恢复不等于支持锁屏、注销、不可交互的后台服务或远程桌面断开后的所有情况。长期运行应保持会话可交互并避免电脑休眠。
+
+启动前由本人进入上述新版主页。连接层临时打开买入、卖出或待成交页面，采集或核实完成后返回主页；日常使用也应保持该主页作为停留页。执行期间避免手动切换银行、产品、版本或操作同一张表单。仅移动窗口不应直接视为失效原因，应按排障步骤核实实际识别结果。
+
+本文默认使用浙商。启动脚本也接受 `minsheng`，需进入对应银行新版主页并单独配置凭据，不能把浙商参数或余额借给其他银行使用。
+
+## 首次安装
+
+准备 Git、Python 3.10+、Node.js 22.12+ 和京东金融桌面程序。Node.js 用于本机 Vite 看板；Python 安装时应能在终端调用。检查版本：
+
+```powershell
+git --version
+python --version
+node --version
+npm --version
+```
+
+按 README 克隆后，在仓库根目录 PowerShell 执行：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -X utf8 -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+npm --prefix frontend ci
+```
+
+编辑 `.env`，按 [共用配置](configuration.md) 完成模型登录、模型名、代理及通知渠道。只采集和看页面时可暂不配置模型、通知及支付凭据。
+
+命令直接使用虚拟环境解释器，无需执行 `Activate.ps1`。若 PowerShell 阻止运行本地脚本，可在确认仓库来源后仅为当前终端设置 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`，再执行启动脚本，无需永久修改系统策略。
+
+## 选择运行模式
+
+每次启动只执行下面一种模式。**执行前确认京东金融仍在运行，并停在浙商积存金新版主页面。** 已有服务先按 [停止与重启](#停止与重启) 关闭。
+
+| 模式 | AI | 即时买卖 | 条件单 |
+|---|---|---|---|
+| 采集与看板 | 关闭 | 本人操作 | 本人操作 |
+| AI 建议 | Codex | 本人操作 | 本人操作 |
+| 即时买卖预填 | Codex | 自动填克重，本人提交与输密码 | 不启用自动调度 |
+| 自动条件单 | Codex | 不启用即时买卖预填 | 自动挂撤并核实，需支付凭据 |
+
+```powershell
+# 采集与看板
+.\scripts\start_desktop.ps1 -Bank zheshang
+
+# AI 建议
+.\scripts\start_desktop.ps1 -Bank zheshang -EnableAI
+
+# AI + 即时买卖克重预填
+.\scripts\start_desktop.ps1 -Bank zheshang -EnableAI -EnableAutoPrepare
+
+# AI + 自动挂撤条件单 + 微信通知
+.\scripts\start_desktop.ps1 -Bank zheshang -EnableAI -EnableAutoLimitOrders -EnableNotifications
+```
+
+以上是四个备选命令，不是顺序执行的步骤。`-EnableAutoPrepare` 与 `-EnableAutoLimitOrders` 不能同时使用，都要求 `-EnableAI`。`-EnableNotifications` 可添加到需要通知的模式；渠道和订阅仍须另行配置。
+
+自动执行仅处理服务启动后发布、通过校验且未被替换的 Codex 建议，不在重启时补挂旧建议。具体订单类型、先后顺序和停止条件见 [条件单规则](usage.md#自动条件单规则)。
+
+## 启动参数与配置覆盖
+
+[启动脚本](../scripts/start_desktop.ps1) 在启动四个进程前设置以下环境：
+
+| 项目 | 脚本行为 |
+|---|---|
+| 数据库 | 固定为仓库下 `monitor/data/desktop/monitor.db` |
+| 数据源／模式 | 固定 `desktop`／`live_only` |
+| 启用银行 | 持久化为 `-Bank` 指定的一家 |
+| 模型名单 | 带 `-EnableAI` 为 `codex`，否则为 `none` |
+| 桌面执行开关 | 根据两个互斥开关设为 1／0 |
+| 后端 | `127.0.0.1:18080` |
+| 前端 | Vite，`127.0.0.1:5173`，`/api` 代理至 18080 |
+| 微信发送 | 未带 `-EnableNotifications` 时主监控带 `--dry-run` |
+
+因此只在 `.env` 设置 `GOLD_AI_ANALYSTS=codex` 或自动挂单为 1，不会取代缺少的脚本开关。需要自定义数据库或模型组合时，应理解这些覆盖项后使用独立进程命令，不要同时运行另一组采集器。
+
+启动脚本打印各进程 PID；记录它们，供之后停止使用。脚本启动的进程在后台运行，关掉启动终端不代表服务已停止。
+
+## 支付凭据
+
+仅自动条件单或连接层条件单确认功能需要。即时买卖预填的最终提交仍由本人完成。
+
+1. 打开 Windows「控制面板 → 用户账户 → 凭据管理器」。也可运行 `control.exe /name Microsoft.CredentialManager`。
+2. 选择「Windows 凭据 → 添加普通凭据」。不是添加网站凭据。
+3. Internet 地址或网络地址：浙商填写 `Trade-Accumulated-Gold-CN/JDPay/zheshang`；民生为 `Trade-Accumulated-Gold-CN/JDPay/minsheng`。必须精确匹配。
+4. 用户名可填便于辨认的名称；连接层不使用该字段。密码填写本人六位京东支付密码，不是登录密码。
+5. 保存后，由同一 Windows 用户运行连接层。无需把密码再写进 `.env` 或源码。
+
+程序只在已核实的银行和支付验证窗口读取凭据；缺失、格式不符、控件未识别会阻止自动完成，需检查执行进度。不要通过输出密码的方式确认读取是否成功。京东客户端接受委托后，还须读取待成交列表核实，输完密码本身不代表成功。
+
+## 首次验收与日常使用
+
+1. 京东金融运行、登录有效，**停在浙商积存金新版主页面**。
+2. 打开 [本地看板](http://127.0.0.1:5173/)，查看真实账户的报价时间与持仓；手动刷新，核实电子户余额与完整待成交列表。
+3. 如开启 AI，到模型控制确认 Codex 可用且已开启，手动触发一次，查看分析记录。首次验证不必提交真实订单。
+4. 如开启通知，按 [微信通知步骤](usage.md#微信通知) 检查渠道、订阅和发送开关。
+5. 如开启自动条件单，检查账户页执行记录，并与京东待成交核对；完成后客户端应回到新版主页。
+
+公众页由后端提供：[本机公众页](http://127.0.0.1:18080/public/)。当前运行模式、日志和诊断方法见 [运维文档](operations.md)。
+
+## 停止与重启
+
+先确认没有进行中的分析、下单、支付验证或撤单，并记下京东实际待成交状态。关闭模型只停止后续分析相关活动，不等于退出后台进程或撤掉已挂订单。
+
+停止启动脚本打印的四个根 PID。下面的 `12345` 只是占位 PID，应替换为本次启动时实际记录的值，每个根进程分别执行：
+
+```powershell
+Get-CimInstance Win32_Process -Filter 'ProcessId=12345' |
+    Select-Object ProcessId, ParentProcessId, CommandLine
+# 确认命令属于本仓库后，结束该进程树
+taskkill /PID 12345 /T
+```
+
+仅在普通结束失败且已确认空闲时追加 `/F`。不要按 `python.exe` 或 `node.exe` 名称批量结束其他项目。若 PID 遗失，可先查看端口与 Python 进程定位：
+
+```powershell
+Get-NetTCPConnection -State Listen -LocalPort 18080,5173 -ErrorAction SilentlyContinue |
+    Select-Object LocalPort, OwningProcess
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    Select-Object ProcessId, ParentProcessId, CommandLine
+```
+
+按命令行中的仓库路径及 `-m monitor`、`-m monitor.web`、`-m monitor.jd_live_sync` 确认归属；前端端口属于 Vite 进程。停止后确认端口释放，再用原来选定的完整启动命令重启，避免漏掉 AI 或通知开关。
+
+## 更新代码
+
+1. 确认无活动分析和桌面交易流程，按上节停止本项目进程。
+2. 按 [备份方法](operations.md#备份与压缩传输) 备份数据库；配置文件另行保管。
+3. 检查本地改动，更新代码和依赖：
+
+```powershell
+git status --short
+git pull --ff-only
+.\.venv\Scripts\python.exe -X utf8 -m pip install -r requirements.txt
+npm --prefix frontend ci
+```
+
+存在本地改动或分支分叉时先处理差异，不用 `reset --hard` 覆盖。回到浙商积存金新版主页，再按原运行模式启动并复做验收。更新 `.env.example` 不会自动更新私有 `.env`，新增配置需要自行核对。
+
+桌面采集、调度或共用建议校验变更后，应同时重启 `monitor.jd_live_sync` 与 `monitor`，不要只刷新浏览器。
