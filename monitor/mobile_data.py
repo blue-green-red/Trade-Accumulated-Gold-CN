@@ -44,12 +44,33 @@ def desktop_execution(conn, settings, bank=None):
     banks = [bank] if bank else list((automatic.get('banks') or {}).keys())
     if not bank and request.get('bank') and request['bank'] not in banks:
         banks.append(request['bank'])
+    has_advice = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jd_live_advice'").fetchone()
+    if not bank and has_advice:
+        from .jd_live_readonly import enabled_banks
+        banks = list(dict.fromkeys([*banks, *enabled_banks(conn)]))
     values = {}
     for key in banks:
         mutation = get_state(conn, MUTATION_PREFIX + key) or {}
         fields = ('id','advice_id','order_index','action','status','requested_at','started_at','finished_at',
                   'message','returned_home','order_submitted','order_removed_from_pending','plan')
-        values[key] = {'automatic':automatic.get('banks', {}).get(key),
+        latest = None
+        row = conn.execute("SELECT id,created_at,advice_json FROM jd_live_advice WHERE bank=? AND analyst='codex' ORDER BY id DESC LIMIT 1", (key,)).fetchone() if has_advice else None
+        if row:
+            advice = json.loads(row[2])
+            orders = advice.get('suggested_orders') or []
+            management = advice.get('order_management') or []
+            from .jd_desktop_batch import read as batch_read
+            batch = batch_read(conn, key)
+            same_batch = batch.get('advice_id') == row[0]
+            latest = {'analyst':'codex', 'advice_id':row[0], 'created_at':row[1], 'order_count':len(orders),
+                      'cancel_count':sum(item.get('action') == 'cancel' for item in management),
+                      'cancel_indices':[i for i,item in enumerate(management) if item.get('action') == 'cancel'],
+                      'replace_count':sum(item.get('action') == 'replace' for item in management),
+                      'completed_order_indices':sorted({item['index'] for item in batch.get('completed', [])
+                          if same_batch and item.get('verified_at') and type(item.get('index')) is int and 0 <= item['index'] < len(orders)}),
+                      'batch_stopped':same_batch and batch.get('status') == 'stopped',
+                      'batch_message':batch.get('message') if same_batch else None}
+        values[key] = {'latest':latest, 'automatic':automatic.get('banks', {}).get(key),
                        'request':{k:request.get(k) for k in fields if k in request} if request.get('bank') == key else None,
                        'observation':{k:mutation.get(k) for k in ('id','action','plan','claimed_at','verified_at','verification_result') if k in mutation}}
     return {'desktop_auto_orders_control':status(conn), 'desktop_execution':values}

@@ -60,6 +60,31 @@ test("private shell renders before header data arrives and Codex control exclude
     assert.match(pickerHtml, /后续分析模型/);
     assert.match(pickerHtml, /GPT-6.2-Astra/);
     assert.match(pickerHtml, /保存模型/);
+    const { default: ExecutionStatus } = await server.ssrLoadModule(
+      "/src/features/execution/ExecutionStatus.vue",
+    );
+    const executionHtml = await renderToString(
+      createSSRApp(ExecutionStatus, {
+        execution: {
+          latest: {
+            advice_id: 1287,
+            created_at: "2026-12-04T03:03:42+00:00",
+            order_count: 0,
+            cancel_count: 0,
+            replace_count: 0,
+          },
+          request: {
+            advice_id: 1284,
+            status: "unverified",
+            message: "old failure",
+            finished_at: "2026-12-04T02:43:50+00:00",
+          },
+        },
+      }),
+    );
+    assert.match(executionHtml, /本轮无需挂撤/);
+    assert.match(executionHtml, /分析 #1287/);
+    assert.doesNotMatch(executionHtml, /old failure|页面校验未通过|1284|10:43/);
     const { default: Research } = await server.ssrLoadModule(
       "/src/pages/ai/ResearchPage.vue",
     );

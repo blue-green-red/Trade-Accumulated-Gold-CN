@@ -155,31 +155,106 @@ export function observedOrderState(order, fresh, now = Date.now()) {
     tone: ["pending", "filled"].includes(order.status) ? "success" : "neutral",
   };
 }
-export function executionHeading(execution) {
+export function executionSummary(execution) {
+  const latest = execution?.latest;
+  if (!latest) return { label: "尚无最新分析状态", tone: "neutral" };
+  const request =
+    execution.request?.advice_id === latest.advice_id
+      ? execution.request
+      : null;
+  const automatic =
+    execution.automatic?.advice_id === latest.advice_id
+      ? execution.automatic
+      : null;
+  const result = request ? observationResult(execution) : null;
+  const at =
+    (result && execution.observation.verified_at) ||
+    automatic?.at ||
+    request?.finished_at ||
+    request?.started_at ||
+    latest.created_at;
+  const total = latest.order_count + latest.cancel_count + latest.replace_count;
+  const base = { adviceId: latest.advice_id, at, tone: "neutral" };
+  if (!total) return { ...base, at: latest.created_at, label: "本轮无需挂撤" };
+  const completed = new Set(latest.completed_order_indices || []);
   if (
-    execution?.automatic?.advice_id > (execution?.request?.advice_id || 0) &&
-    [
-      "order_already_sent",
-      "plan_unverified",
-      "credential_unavailable",
-      "order_capacity_reached",
-      "unverified",
-    ].includes(execution.automatic.status)
+    request &&
+    result &&
+    execution.observation.verification_result === "observed_in_waiting_list" &&
+    request.action !== "cancel_limit_order" &&
+    Number.isInteger(request.order_index) &&
+    request.order_index >= 0 &&
+    request.order_index < latest.order_count
   )
-    return workerStates[execution.automatic.status];
-  return (
-    observationResult(execution) ||
-    workerStates[execution?.request?.status] ||
-    workerStates[execution?.automatic?.status] ||
-    "尚无执行记录"
-  );
+    completed.add(request.order_index);
+  const cancelled =
+    request?.action === "cancel_limit_order" &&
+    latest.cancel_indices?.includes(request.order_index) &&
+    result &&
+    execution.observation.verification_result === "removed_from_waiting_list"
+      ? 1
+      : 0;
+  const done = completed.size + cancelled;
+  if (done >= total)
+    return { ...base, label: "本轮已处理完成", tone: "success" };
+  const failed = [
+    "order_already_sent",
+    "plan_unverified",
+    "credential_unavailable",
+    "order_capacity_reached",
+    "cancellation_unverified",
+    "unverified",
+    "expired",
+    "cancelled",
+  ];
+  const state = failed.includes(automatic?.status)
+    ? automatic.status
+    : request?.status || automatic?.status;
+  const detail =
+    request?.message ||
+    (latest.batch_stopped && latest.batch_message) ||
+    (result &&
+    !["observed_in_waiting_list", "removed_from_waiting_list"].includes(
+      execution.observation.verification_result,
+    )
+      ? result
+      : null);
+  if (done)
+    return {
+      ...base,
+      label: `本轮部分完成（${done}/${total}）`,
+      tone: "warning",
+      detail,
+    };
+  if (
+    failed.includes(state) ||
+    latest.batch_stopped ||
+    latest.replace_count ||
+    (result &&
+      !["observed_in_waiting_list", "removed_from_waiting_list"].includes(
+        execution.observation.verification_result,
+      ))
+  )
+    return {
+      ...base,
+      label: "本轮处理未完成",
+      tone: "warning",
+      detail: detail || workerStates[state] || "本轮方案需要复评",
+    };
+  if (["queued", "opening"].includes(state))
+    return { ...base, label: "本轮正在处理" };
+  if (["confirmation_requested", "awaiting_verification"].includes(state))
+    return { ...base, label: "本轮等待京东核实", tone: "warning" };
+  return {
+    ...base,
+    label: "本轮尚未处理",
+    tone: "warning",
+    detail: state === "no_order" ? "本轮方案未形成可执行操作" : null,
+  };
+}
+export function executionHeading(execution) {
+  return executionSummary(execution).label;
 }
 export function observationTime(execution) {
-  if (execution?.automatic?.advice_id > (execution?.request?.advice_id || 0))
-    return fmtTs(execution.automatic.at);
-  return fmtTs(
-    execution?.observation?.verified_at ||
-      execution?.request?.finished_at ||
-      execution?.automatic?.at,
-  );
+  return fmtTs(executionSummary(execution).at);
 }
