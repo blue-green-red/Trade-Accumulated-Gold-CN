@@ -541,16 +541,11 @@ def confirmation_button(reader, bank, plan):
 
 
 def discard_confirmation(reader, bank, plan):
-    from .jd_desktop import wait_for
+    from .jd_desktop_recovery import dismiss_order_popup
 
-    dialog = confirmation_dialog(reader, bank, plan)
-    if dialog is None:
-        return False
-    closes = reader.visible_controls(dialog, "jdtm-popup__close-icon")
-    if len(closes) != 1:
-        return False
-    reader.invoke(closes[0])
-    return bool(wait_for(lambda: confirmation_dialog(reader, bank, plan) is None, bool))
+    kind = plan.get('kind', 'limit_buy')
+    title = '止盈止损确认' if kind in MONITOR_TYPES else f'限价{SIDES[kind]}确认'
+    return dismiss_order_popup(reader, bank, expected_title=title)
 
 
 def payment_page(reader, bank):

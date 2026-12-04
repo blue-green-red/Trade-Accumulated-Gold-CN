@@ -758,8 +758,19 @@ class DesktopReader:
         if len(pages) != 1:
             raise ValueError("Cannot identify one conditional order page")
         _, page = pages[0]
-        if not conditional_tabs(self.labels(page)) or self.dialogs(page):
+        if not conditional_tabs(self.labels(page)):
             raise ValueError("The conditional order page cannot be safely closed")
+        if self.dialogs(page):
+            from .jd_desktop_recovery import dismiss_order_popup
+
+            if not dismiss_order_popup(self, bank):
+                raise ValueError('The conditional order popup could not be safely dismissed')
+            pages = list(self.products((bank,), ORDERS_PATH))
+            if not pages:
+                self.landing_page(bank)
+                return
+            if len(pages) != 1 or self.dialogs(pages[0][1]) or not conditional_tabs(self.labels(pages[0][1])):
+                raise ValueError('The conditional order popup is still present')
         self.close_orders_panel(bank)
         if not wait_for(lambda: not list(self.products((bank,), ORDERS_PATH))
                         and len(list(self.products((bank,)))) == 1, bool):
@@ -806,7 +817,10 @@ class DesktopReader:
             # An Invoke can succeed just before UI Automation reports a transient error.
             page_is_open = bool(list(self.products((bank,), ORDERS_PATH)))
             if page_is_open and not opening_orders:
-                capture()
+                try:
+                    capture()
+                finally:
+                    self.return_from_orders(bank)
                 return
             if not page_is_open:
                 self.return_from_sell_panel(bank)
@@ -828,6 +842,8 @@ class DesktopReader:
                     read()
                 except ValueError as exc:
                     failure = str(exc)
+                    return False
+                failure = None
                 return key in values
 
             try:
@@ -836,6 +852,9 @@ class DesktopReader:
                 failure = type(exc).__name__
             if key not in values:
                 log.warning("京东桌面 %s %s未核实 (%s)", bank, component, failure or "页面未返回可核对数据")
+            elif failure:
+                values['returned_home'] = False
+                log.warning('京东桌面 %s %s已读取，但页面清理失败 (%s)', bank, component, failure)
 
         capture_component("余额", "cash", read_cash)
         capture_component("条件单", "orders", read_orders)
@@ -1049,6 +1068,8 @@ def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
                                 kind=kind, automatic=automatic)
             if plan != value["plan"]:
                 raise LimitBuyError("京东草稿参数已变化，请重新预填。")
+            if confirming and limit_confirmed(conn, value['bank'], plan, advice_id=value['advice_id'], now=now):
+                raise LimitBuyError('已发送过预约确认，请先查看京东待成交记录。')
             if confirming:
                 if automatic:
                     from .jd_desktop_auto_orders import verify_waiting_list
@@ -1098,6 +1119,13 @@ def sync_desktop(store, reader, *, refresh_panels=False):
     banks = enabled_banks(store.conn)
     if not banks:
         return "completed"
+    blocked = set()
+    for bank in banks:
+        try:
+            retry_ui(lambda: reader.return_from_orders(bank), '采集前返回积存金首页')
+        except (ValueError, *UI_READ_ERRORS) as exc:
+            log.warning('京东桌面 %s 首页恢复未完成 (%s)', bank, str(exc))
+            blocked.add(bank)
     def read_core(selected_banks):
         observed_at = datetime.now(timezone.utc).isoformat()
         return reader.read(selected_banks, observed_at), observed_at
@@ -1107,6 +1135,10 @@ def sync_desktop(store, reader, *, refresh_panels=False):
     captured = False
     incomplete = False
     for bank in enabled_banks(store.conn):
+        if bank in blocked:
+            record_failure(store.conn, bank, 'unavailable')
+            incomplete = True
+            continue
         data = snapshots.get(bank)
         observed_at = first_observed_at
         extra = reader.refresh_panels(bank) if refresh_panels else {}
@@ -1119,7 +1151,7 @@ def sync_desktop(store, reader, *, refresh_panels=False):
             record_failure(store.conn, bank, "unavailable", observed_at)
             incomplete = True
             continue
-        if refresh_panels and ("cash" not in extra or "orders" not in extra):
+        if refresh_panels and ("cash" not in extra or "orders" not in extra or extra.get('returned_home') is False):
             incomplete = True
         if extra:
             if "cash" in extra:
@@ -1162,7 +1194,7 @@ def sync_desktop(store, reader, *, refresh_panels=False):
         captured = True
     if not captured:
         return "unavailable"
-    return "partial" if refresh_panels and incomplete else "completed"
+    return "partial" if incomplete else "completed"
 
 
 def preserve_components(data, previous, *, keep_account_components):

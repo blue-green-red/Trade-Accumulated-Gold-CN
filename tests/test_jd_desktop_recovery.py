@@ -128,5 +128,115 @@ class DesktopRecoveryTests(unittest.TestCase):
         reader.open_orders_panel.assert_not_called()
 
 
+class OrderPopupRecoveryTests(unittest.TestCase):
+    def reader(self, title='止盈止损确认', *, invokable=False):
+        from monitor.jd_desktop import ORDER_TABS
+        reader = Mock()
+        page = object()
+        rectangle = lambda l,t,r,b: SimpleNamespace(left=l,top=t,right=r,bottom=b)
+        dialog = SimpleNamespace(CurrentClassName='jdtm-popup', CurrentBoundingRectangle=rectangle(10,10,490,450))
+        close = SimpleNamespace(CurrentIsOffscreen=False, CurrentIsEnabled=True,
+                                CurrentBoundingRectangle=rectangle(450,20,470,40))
+        state = {'popup': True}
+        reader.products.return_value = [('zheshang',page)]
+        reader.labels.side_effect = lambda scope: list(ORDER_TABS.values()) if scope is page else [title,'确认下单']
+        reader.dialogs.side_effect = lambda _: [dialog] if state['popup'] else []
+        reader.visible_controls.return_value = [close] if invokable else []
+        reader.elements.return_value = [close]
+        reader.windows.return_value = [object()]
+        return reader,page,dialog,close,state
+
+    def test_non_invokable_close_image_recovers_all_five_order_confirmations(self):
+        from monitor.jd_desktop_limit_buy import discard_confirmation
+        for kind,title in [('limit_buy','限价买入确认'),('limit_sell','限价卖出确认'),
+                           ('take_profit','止盈止损确认'),('stop_loss','止盈止损确认'),
+                           ('take_profit_stop_loss','止盈止损确认')]:
+            with self.subTest(kind=kind):
+                reader,page,dialog,close,state = self.reader(title)
+                def clicked(*args): state['popup']=False;return True
+                with patch('monitor.jd_desktop_input.click_element',side_effect=clicked) as click:
+                    self.assertTrue(discard_confirmation(reader,'zheshang',{'kind':kind}))
+                self.assertIs(click.call_args.args[2],close)
+                reader.invoke.assert_not_called()
+
+    def test_invokable_close_remains_scoped_to_the_verified_popup(self):
+        from monitor.jd_desktop_recovery import dismiss_order_popup
+        reader,page,dialog,close,state = self.reader(invokable=True)
+        reader.invoke.side_effect = lambda _: state.update(popup=False)
+        with patch('monitor.jd_desktop_input.click_element') as click:
+            self.assertTrue(dismiss_order_popup(reader,'zheshang'))
+        reader.invoke.assert_called_once_with(close)
+        click.assert_not_called()
+
+    def test_unknown_payment_and_other_kind_popups_never_click(self):
+        from monitor.jd_desktop_recovery import dismiss_order_popup
+        from monitor.jd_desktop_limit_buy import discard_confirmation
+        for title in ('请输入支付密码','未知确认','确认撤单'):
+            reader,*_ = self.reader(title)
+            with patch('monitor.jd_desktop_input.click_element') as click:
+                self.assertFalse(dismiss_order_popup(reader,'zheshang'))
+            reader.invoke.assert_not_called();click.assert_not_called()
+        reader,*_ = self.reader('限价卖出确认')
+        with patch('monitor.jd_desktop_input.click_element') as click:
+            self.assertFalse(discard_confirmation(reader,'zheshang',{'kind':'limit_buy'}))
+        click.assert_not_called()
+
+    def test_ambiguous_or_non_corner_images_do_not_fall_back_to_submission(self):
+        from monitor.jd_desktop_recovery import dismiss_order_popup
+        for images in ('duplicate','outside'):
+            reader,page,dialog,close,state = self.reader()
+            if images == 'duplicate': reader.elements.return_value = [close,close]
+            else: close.CurrentBoundingRectangle = SimpleNamespace(left=100,top=200,right=120,bottom=220)
+            with patch('monitor.jd_desktop_input.click_element') as click:
+                self.assertFalse(dismiss_order_popup(reader,'zheshang'))
+            click.assert_not_called();reader.invoke.assert_not_called()
+
+    def test_close_is_not_success_until_popup_disappears(self):
+        from monitor.jd_desktop_recovery import dismiss_order_popup
+        reader,*_ = self.reader()
+        with patch('monitor.jd_desktop_input.click_element',return_value=True), \
+             patch('monitor.jd_desktop.wait_for',side_effect=lambda read,ready:read()):
+            self.assertFalse(dismiss_order_popup(reader,'zheshang'))
+
+    def test_return_reacquires_page_after_popup_closes_then_verifies_home(self):
+        reader = Mock()
+        state={'orders':True,'dialog':True}
+        page=object()
+        from monitor.jd_desktop import ORDER_TABS,PRODUCT_PATH
+        reader.products.side_effect = lambda banks,path=PRODUCT_PATH: [('zheshang',page)] if path==PRODUCT_PATH or state['orders'] else []
+        reader.labels.return_value = list(ORDER_TABS.values())
+        reader.dialogs.side_effect = lambda _: [object()] if state['dialog'] else []
+        reader.close_orders_panel.side_effect = lambda _:state.update(orders=False)
+        def dismissed(*args):state['dialog']=False;return True
+        with patch('monitor.jd_desktop_recovery.dismiss_order_popup',side_effect=dismissed):
+            DesktopReader.return_from_orders(reader,'zheshang')
+        self.assertFalse(state['orders'])
+        reader.close_orders_panel.assert_called_once_with('zheshang')
+
+    def test_core_collection_cannot_report_success_behind_an_unclosed_popup(self):
+        from monitor.jd_desktop import sync_desktop
+        reader,store=Mock(),Mock()
+        reader.return_from_orders.side_effect=ValueError('unknown popup')
+        reader.read.return_value={'zheshang':{'source':'desktop'}}
+        with patch('monitor.jd_desktop.enabled_banks',return_value=['zheshang']), \
+             patch('monitor.jd_desktop.record_failure') as failure, \
+             patch('monitor.jd_desktop.record_success') as success, \
+             self.assertLogs('monitor.jd_desktop',level='WARNING'):
+            self.assertEqual(sync_desktop(store,reader),'unavailable')
+        failure.assert_called_once();success.assert_not_called()
+
+    def test_rejected_confirmation_closes_only_the_popup_and_never_submits(self):
+        from monitor.jd_desktop_limit_buy import confirm,LimitBuyError
+        reader=Mock();draft,final=object(),object()
+        module='monitor.jd_desktop_limit_buy'
+        with patch(module+'.verify_form'),patch(module+'.appointment_button',return_value=draft), \
+             patch(module+'.confirmation_button',return_value=final), \
+             patch(module+'.discard_confirmation',return_value=True) as cleanup:
+            with self.assertRaisesRegex(LimitBuyError,'duplicate'):
+                confirm(reader,'zheshang',{'kind':'take_profit_stop_loss'},Mock(side_effect=LimitBuyError('duplicate')))
+        reader.invoke.assert_called_once_with(draft)
+        cleanup.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

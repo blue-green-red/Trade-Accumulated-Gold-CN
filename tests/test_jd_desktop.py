@@ -212,7 +212,7 @@ class DesktopSnapshotTests(unittest.TestCase):
                 with patch("monitor.jd_desktop.time.sleep"):
                     self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "completed")
                 self.assertEqual([call[0] for call in reader.mock_calls],
-                                 ["read", "read", "read", "refresh_panels", "read", "read_sellable_grams"])
+                         ["return_from_orders", "read", "read", "read", "refresh_panels", "read", "read_sellable_grams"])
                 account = accounts(store.conn, include_advice=False)[0]
                 self.assertEqual(account["quote"]["status"], "fresh")
                 self.assertTrue(account["pending_orders"]["complete"])

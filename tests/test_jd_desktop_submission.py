@@ -160,4 +160,21 @@ class SubmissionRecoveryTests(unittest.TestCase):
         self.assertEqual(proof['cancel_request_id'], 'cancel-old')
 
 
+    def test_duplicate_is_rejected_before_opening_or_preparing_any_form(self):
+        advice = self.setup_claim()
+        self.store.set_state(auto.MUTATION_PREFIX+BANK, {})
+        self.store.set_state('jd_desktop_review', {'id':'duplicate','bank':BANK,'source':'auto',
+                            'action':'execute_take_profit_stop_loss','status':'queued',
+                            'requested_at':self.now.isoformat(),'advice_id':advice,'order_index':0,'plan':self.plan})
+        reader=Mock()
+        with patch('monitor.jd_desktop_limit_buy.current_plan',return_value=self.plan), \
+             patch('monitor.jd_desktop_limit_buy.prepare') as prepare, \
+             patch('monitor.jd_desktop_limit_buy.confirm') as confirm, \
+             patch.object(auto,'verify_waiting_list') as verify:
+            self.assertTrue(desktop.process_review(self.conn,reader,auto_limit_orders=True))
+        prepare.assert_not_called();confirm.assert_not_called();verify.assert_not_called()
+        reader.landing_page.assert_not_called();reader.return_from_orders.assert_not_called()
+        self.assertFalse(desktop.review_state(self.conn)['mutation_claimed'])
+
+
 if __name__ == '__main__': unittest.main()

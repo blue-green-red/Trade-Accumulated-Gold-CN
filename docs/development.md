@@ -18,6 +18,7 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 | `monitor/jd_live_readonly.py` | 银行启用、账户快照、时效、版本和模型输入 |
 | `monitor/jd_live_advice.py` 及 `jd_live_*` | 建议结构、策略、风险、路径、订单与复评校验 |
 | `monitor/jd_desktop.py` | Windows 窗口、UI 读取、导航及请求处理 |
+| `monitor/jd_desktop_recovery.py`、`jd_desktop_input.py` | 已知订单弹窗关闭与共用前台控件点击；不提交订单、不处理未知认证窗口 |
 | `monitor/jd_desktop_limit_buy.py` | 五类桌面条件单的共用预填与确认校验 |
 | `monitor/jd_desktop_cancel.py` | 精确识别待成交与撤销指定委托 |
 | `monitor/jd_desktop_auto_orders.py` | 自动挂撤调度、提交认领和刷新核对 |
