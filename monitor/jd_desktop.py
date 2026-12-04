@@ -180,6 +180,10 @@ def parse_product(labels, bank, observed_at, cash=None):
     price = value_after(labels, DISPLAY_PRICE[bank] + "(元/克)")
     sellable = value_after(labels, "可卖克重")
     frozen = value_after(labels, "冻结克重")
+    # The Zheshang desktop home holding is sellable; conditional orders reserve
+    # their quantities separately in the existing pending-order validation.
+    if bank == "zheshang" and sellable is None:
+        sellable = total
     if ((sellable or 0) + (frozen or 0)) > total + 0.0001:
         raise ValueError("Inconsistent desktop holdings")
     quote = {"buy_price_cny": price, "sell_price_cny": price, "quoted_at": observed_at,
@@ -200,8 +204,10 @@ def parse_product(labels, bank, observed_at, cash=None):
         "quote": quote,
         "sell_fee_rate": fee if fee is not None and fee < 1 else None,
         "coverage": {"account": "available", "cash_balance": "available" if cash is not None else "not_visible",
-                     "pending_orders": "not_visible", "quote": "available" if quote else "not_visible"},
+                     "pending_orders": "not_visible", "quote": "available" if quote else "not_visible",
+                     "sellable_grams": "available" if sellable is not None else "not_visible"},
         "component_times": {"account": observed_at, **({"cash_balance": observed_at} if cash is not None else {}),
+                            **({"sellable_grams": observed_at} if sellable is not None else {}),
                             **({"quote": observed_at} if quote else {})},
     }
 

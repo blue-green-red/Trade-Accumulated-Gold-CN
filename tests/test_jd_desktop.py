@@ -23,6 +23,20 @@ class TransientDesktopRead(Exception):
 
 
 class DesktopSnapshotTests(unittest.TestCase):
+    def test_zheshang_home_holdings_supply_fresh_sellable_grams_including_zero(self):
+        observed = datetime.now(timezone.utc).isoformat()
+        for grams in ('300.0014', '0'):
+            data = parse_product(['持仓克重', grams, '浙商实时金价(元/克)', '795'], 'zheshang', observed)
+            self.assertEqual(data['sellable_grams'], float(grams))
+            self.assertEqual(data['component_times']['sellable_grams'], observed)
+            self.assertEqual(data['coverage']['sellable_grams'], 'available')
+        explicit = parse_product(['持仓克重', '3', '可卖克重', '2', '冻结克重', '1'], 'zheshang', observed)
+        self.assertEqual(explicit['sellable_grams'], 2)
+        other_bank = parse_product(['持仓克重', '3'], 'minsheng', observed)
+        self.assertIsNone(other_bank['sellable_grams'])
+        with self.assertRaises(ValueError):
+            parse_product(['持仓克重', '--'], 'zheshang', observed)
+
     def test_order_tab_uses_navigation_before_the_identically_named_monitor_type(self):
         reader = Mock()
         page = object()
@@ -208,15 +222,49 @@ class DesktopSnapshotTests(unittest.TestCase):
                     ["持仓克重", "3", "浙商实时金价(元/克)", "780"], "zheshang", now)}
                 reader.read.side_effect = [{}, {}, {}, result]
                 reader.refresh_panels.return_value = {"cash": (0, now), "orders": now}
-                reader.read_sellable_grams.return_value = Decimal("2.5")
                 with patch("monitor.jd_desktop.time.sleep"):
                     self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "completed")
                 self.assertEqual([call[0] for call in reader.mock_calls],
-                         ["return_from_orders", "read", "read", "read", "refresh_panels", "read", "read_sellable_grams"])
+                         ["return_from_orders", "read", "read", "read", "refresh_panels", "read"])
                 account = accounts(store.conn, include_advice=False)[0]
                 self.assertEqual(account["quote"]["status"], "fresh")
                 self.assertTrue(account["pending_orders"]["complete"])
-                self.assertEqual(account["sellable_grams"], 2.5)
+                self.assertEqual(account["sellable_grams"], 3)
+                reader.read_sellable_grams.assert_not_called()
+                reader.read_conditional_sellable_grams.assert_not_called()
+            finally:
+                store.conn.close()
+
+    def test_full_refresh_with_pending_sell_keeps_home_quantity_without_opening_sell_panels(self):
+        with TemporaryDirectory() as root:
+            store = Store(Path(root) / 'monitor.db')
+            try:
+                ensure_schema(store.conn)
+                set_enabled_banks(store.conn, ['zheshang'])
+                reader = Mock()
+                observed = datetime.now(timezone.utc).isoformat()
+                reader.read.return_value = {'zheshang': parse_product(
+                    ['持仓克重', '300.0014', '浙商实时金价(元/克)', '795'], 'zheshang', observed)}
+                pending = {'complete': True, 'total_count': 1, 'records': [{
+                    'order_key': 'fixture', 'action': 'sell', 'kind': 'take_profit_stop_loss',
+                    'status': 'pending', 'grams': 100, 'filled_grams': None,
+                    'price_cny': 800, 'loss_price_cny': 776.02,
+                    'expires_at': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()}]}
+                reader.refresh_panels.return_value = {'cash': (20000, observed), 'orders': observed, 'pending_orders': pending}
+                self.assertEqual(sync_desktop(store, reader, refresh_panels=True), 'completed')
+                account = model_input(store.conn)['accounts']['zheshang']
+                self.assertEqual(account['sellable_grams'], 300.0014)
+                self.assertEqual(account['pending_orders']['records'][0]['grams'], 100)
+                reader.read_sellable_grams.assert_not_called()
+                reader.read_conditional_sellable_grams.assert_not_called()
+                # Each passive capture replaces the old sellable timestamp along with its home holding.
+                later = (datetime.fromisoformat(observed) + timedelta(seconds=60)).isoformat()
+                reader.read.return_value = {'zheshang': parse_product(
+                    ['持仓克重', '250.0014', '浙商实时金价(元/克)', '795'], 'zheshang', later)}
+                self.assertEqual(sync_desktop(store, reader), 'completed')
+                data = json.loads(store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank='zheshang'").fetchone()[0])
+                self.assertEqual(data['sellable_grams'], 250.0014)
+                self.assertEqual(data['component_times']['sellable_grams'], later)
             finally:
                 store.conn.close()
 
