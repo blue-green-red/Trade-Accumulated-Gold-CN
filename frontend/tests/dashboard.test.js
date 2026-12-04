@@ -9,6 +9,7 @@ const {
   loadPage,
   toggleNotification,
   toggleModel,
+  setCodexModel,
   toggleDesktopAutoOrders,
   actionErrors,
   currentPage,
@@ -23,6 +24,73 @@ const response = (value) =>
     status: 200,
     headers: { "Content-Type": "application/json", ETag: 'W/"test"' },
   });
+
+test("model choice persists through stale control reads without triggering analysis", async () => {
+  const entry = entryFor("ai", "control");
+  entry.data = {
+    model_controls: [
+      { key: "codex", model_selection: { model: "gpt-6.2-sol", revision: 0 } },
+    ],
+  };
+  entry.at = 0;
+  entry.etag = "";
+  let finish,
+    reads = 0;
+  const posts = [];
+  const value = { model: "gpt-6.2-astra", revision: 1, choices: [] };
+  globalThis.fetch = (url, opts) => {
+    if (opts.method === "POST") {
+      posts.push(url);
+      assert.deepEqual(JSON.parse(opts.body), { model: "gpt-6.2-astra" });
+      return Promise.resolve(response(value));
+    }
+    if (++reads === 1)
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return Promise.resolve(
+      response({ model_controls: [{ key: "codex", model_selection: value }] }),
+    );
+  };
+  const reading = loadPage("ai", { view: "control", force: true });
+  const saving = setCodexModel("gpt-6.2-astra");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  finish(
+    response({
+      model_controls: [
+        {
+          key: "codex",
+          model_selection: { model: "gpt-6.2-sol", revision: 0 },
+        },
+      ],
+    }),
+  );
+  await Promise.all([reading, saving]);
+  assert.equal(
+    entry.data.model_controls[0].model_selection.model,
+    "gpt-6.2-astra",
+  );
+  assert.deepEqual(posts, ["/api/models/codex/model"]);
+});
+
+test("failed model selection keeps the saved model and exposes a retryable error", async () => {
+  const entry = entryFor("ai", "control");
+  entry.data = {
+    model_controls: [
+      { key: "codex", model_selection: { model: "gpt-6.2-sol" } },
+    ],
+  };
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: "模型不可用" }), { status: 400 }),
+    );
+  assert.equal(await setCodexModel("gpt-unknown"), false);
+  assert.equal(
+    entry.data.model_controls[0].model_selection.model,
+    "gpt-6.2-sol",
+  );
+  assert.equal(actionErrors["codex-model"], "模型不可用");
+});
 
 test("desktop switch is persisted without allowing an older account response to undo it", async () => {
   const entry = entryFor("strategies");

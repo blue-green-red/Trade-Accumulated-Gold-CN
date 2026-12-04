@@ -909,6 +909,56 @@ h3 {
 .control-models > div {
   width: 100%;
 }
+.codex-model-picker {
+  border-block: 1px solid var(--border);
+  margin: 16px 0;
+  padding: 16px 0;
+}
+.codex-model-picker label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.model-picker-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.model-picker-row select {
+  flex: 1;
+  min-width: 180px;
+  max-width: 460px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.model-picker-row select:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.codex-model-picker p {
+  margin: 8px 0 0;
+}
+@media (max-width: 600px) {
+  .model-picker-row {
+    align-items: stretch;
+  }
+  .model-picker-row select {
+    min-width: 0;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .model-picker-row button {
+    width: 100%;
+  }
+}
 @media (max-width: 700px) {
   .focus-card .card-head {
     position: relative;

@@ -7,6 +7,7 @@ import {
   onActivated,
 } from "vue";
 import { currentModelControls } from "../../features/analysis/models.js";
+import CodexModelPicker from "../../features/analysis/CodexModelPicker.vue";
 import Card from "../../components/Card.vue";
 import {
   pending,
@@ -48,6 +49,10 @@ onActivated(() => emit("ready"));
               {{ c.enabled ? "关闭模型" : "开启模型" }}
             </button>
           </div>
+          <CodexModelPicker
+            :selection="c.model_selection"
+            :preview="!!data.preview"
+          />
           <div v-if="c.enabled" class="row" style="margin-top: 10px">
             <button
               class="btn-primary"

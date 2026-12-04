@@ -10,7 +10,7 @@
 | 行情 `#market` | 金价走势、快讯、日历和市场指标 |
 | 账户 `#strategies/live` | 进入启用银行的持仓、AI 建议、条件单和历史记录 |
 | 分析研究 `#ai/research` | 完整市场研究和公众内容预览 |
-| 模型控制 `#ai/control` | Codex 全宽控制卡、启停与手动触发分析 |
+| 模型控制 `#ai/control` | Codex 全宽控制卡、模型选择、启停与手动触发分析 |
 | 通知 `#notifications/settings` | 分模型、银行选择通知订阅 |
 | 发送记录 `#notifications/history` | 查看推送受理、失败和重试 |
 | 诊断 `#diagnostics` | 后端、数据源、模型和采集状态 |

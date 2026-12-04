@@ -1,5 +1,6 @@
 """One-shot manual requests: authenticated queue, budget, generation and serial consumption."""
 import http.client
+from contextlib import closing
 import json
 import threading
 import unittest
@@ -23,7 +24,7 @@ class ManualTests(unittest.TestCase):
         f=self.f
         a=request(f.store.conn,f.settings,'codex')
         import sqlite3
-        with sqlite3.connect(f.settings.db_path) as other:b=request(other,f.settings,'codex')
+        with closing(sqlite3.connect(f.settings.db_path)) as other:b=request(other,f.settings,'codex')
         self.assertEqual(a['id'],b['id'])
         item=claim(f.store.conn,'codex','one-round');self.assertIsNone(claim(f.store.conn,'codex','two-round'))
         self.assertEqual(request(f.store.conn,f.settings,'codex')['id'],a['id'])

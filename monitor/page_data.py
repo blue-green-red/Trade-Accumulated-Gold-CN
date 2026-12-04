@@ -78,16 +78,22 @@ def cached_page(settings, page, view='auto'):
         return body, tag
 
 
-def _controls(conn, settings):
+def _controls(conn, settings, *, include_models=False):
     from .manual_ai import status as manual_status
     from .cadence import usage
     from .ai_events import read
     now = datetime.now(timezone.utc)
-    return [{'key':m,'name':m.title(),**control(conn,m),**(get_state(conn,'ai_status:'+m) or {}),
+    values = [{'key':m,'name':m.title(),**control(conn,m),**(get_state(conn,'ai_status:'+m) or {}),
              'runtime':get_state(conn,'ai_runtime:'+m) or {},'manual':manual_status(conn,m),
              'runs_today':usage(conn,m,now),'daily_cap':settings.ai_max_runs_per_day,
              'urgent_reserve':settings.ai_urgent_reserve,'pending_events':len(read(conn,m)['pending'])}
             for m in settings.ai_analysts if m in ('claude','codex')]
+    if include_models:
+        from .codex_model_selection import status as model_status
+        for value in values:
+            if value['key'] == 'codex':
+                value['model_selection'] = model_status(conn, settings)
+    return values
 
 
 def _wave(conn, snap, view='auto'):
@@ -189,7 +195,7 @@ def page_data(settings: Settings, page, view='auto'):
         valuation = quote or snap.get('jd_last_quote')
         price = valuation['price'] if valuation else None
         result = {'page':page,'generated_at':datetime.now(timezone.utc).isoformat(),
-            'trading_mode':settings.ai_trading_mode,'model_controls':_controls(conn,settings),
+            'trading_mode':settings.ai_trading_mode,'model_controls':_controls(conn,settings,include_models=page=='ai' and view in ('control','auto')),
             'snapshot':{k:snap.get(k) for k in ('ts','market_open','jd_session')},
             'bank':settings.paper_bank,'bank_name':EXECUTION_NAME,'sell_fee_rate':settings.sell_fee_rate}
         from .mobile_data import scoped_data

@@ -27,5 +27,8 @@ def dashboard_visible(conn,data):
             result.pop(key,None)
         for analyst in (result.get('ai') or {}).get('analysts',[]):
             for key in ('account_decisions','_account_inputs','_trading_version','action_counts'):analyst.pop(key,None)
-    result['model_controls']=[c if c['key'] not in hidden else {'key':c['key'],'name':c['name'],'enabled':False} for c in controls]
+    result['model_controls']=[c if c['key'] not in hidden else {
+        'key':c['key'],'name':c['name'],'enabled':False,
+        **({'model_selection':c['model_selection']} if c['key']=='codex' and 'model_selection' in c else {})}
+        for c in controls]
     return result

@@ -352,8 +352,16 @@ class AIAnalyst:
             if not active(store.conn,self.analyst,self._generation) or not allowed(
                 self.settings,store.conn,self.analyst,utc_now(),covered_ids,manual=trigger=="手动"):
                 return None
+            if self.backend == 'codex':
+                from .codex_model_selection import bind_analysis
+
+                selected_model = bind_analysis(self, store.conn)
             attempt = store.conn.execute("INSERT INTO ai_runs(analyst,started_at,trigger,run_id,status) VALUES(?,?,?,?,?)",
                 (self.analyst,started_at,trigger,run_id,"running")).lastrowid
+            if self.backend == 'codex':
+                from .codex_model_selection import record_inflight
+
+                record_inflight(store.conn, selected_model, attempt, started_at)
             if context.get("trading_accounts") or context.get("live_readonly_accounts"):
                 from .price_guard import register
                 register(store.conn,self.analyst,attempt,context,self.settings)

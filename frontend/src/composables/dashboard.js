@@ -71,6 +71,28 @@ export async function toggleModel(model, enabled) {
     await loadPage(currentPage.value, { force: true });
   });
 }
+export async function setCodexModel(model) {
+  return runAction("codex-model", async () => {
+    const { value } = await requestJSON("/api/models/codex/model", {
+      method: "POST",
+      body: { model },
+    });
+    for (const entry of entries.values()) {
+      if (entry.page !== "ai") continue;
+      entry.version++;
+      entry.at = 0;
+      entry.etag = "";
+      if (entry.data)
+        entry.data = markRaw({
+          ...entry.data,
+          model_controls: (entry.data.model_controls || []).map((c) =>
+            c.key === "codex" ? { ...c, model_selection: value } : c,
+          ),
+        });
+    }
+    await loadPage("ai", { view: "control", force: true });
+  });
+}
 export async function toggleDesktopAutoOrders(enabled) {
   return runAction("desktop-auto-orders", async () => {
     const { value } = await requestJSON("/api/desktop-auto-orders", {

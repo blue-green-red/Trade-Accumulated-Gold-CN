@@ -672,6 +672,28 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,TypeError):self._send(400,b'{"error":"empty object required"}',"application/json")
             except Exception:self._send(503,b'{"error":"account refresh unavailable"}',"application/json")
             return
+        if self.path == '/api/models/codex/model':
+            if 'codex' not in self.settings.ai_analysts:
+                self._send(404, b'not found', 'text/plain')
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 256:
+                    raise ValueError('请求无效')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or set(data) != {'model'}:
+                    raise ValueError('仅接受 model 字段')
+                from .codex_model_selection import set_model
+
+                with closing(sqlite3.connect(str(self.settings.db_path), timeout=5)) as conn:
+                    result = set_model(conn, self.settings, data['model'])
+                invalidate_dashboard(self.settings)
+                self._send(200, json.dumps(result, ensure_ascii=False).encode(), 'application/json')
+            except (ValueError, TypeError) as exc:
+                self._send(400, json.dumps({'error': str(exc)}, ensure_ascii=False).encode(), 'application/json')
+            except sqlite3.Error:
+                self._send(503, b'{"error":"model settings unavailable"}', 'application/json')
+            return
         manual_route=self.path.endswith("/analyze")
         name = self.path.removeprefix("/api/models/").removesuffix("/analyze")
         if self.path != f"/api/models/{name}"+("/analyze" if manual_route else "") or name not in self.settings.ai_analysts or name not in ("claude", "codex"):

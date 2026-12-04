@@ -51,7 +51,11 @@ GOLD_WEB_PASSWORD=<至少12位的看板密码>
 PUSHPLUS_TOKEN=<自己的PushPlus token>
 ```
 
-`GOLD_CODEX_MODEL` 留空时使用 CLI 默认模型；显式填写的模型需当前账号与 CLI 支持。模型名称配置本身不赋予访问权限。CLI 不在 PATH 时，设置 `GOLD_CODEX_CLI` 或 `GOLD_CLAUDE_CLI` 为可执行文件绝对路径。systemd 的 PATH 与交互终端可能不同。
+`GOLD_CODEX_MODEL` 留空时使用 CLI 默认模型；显式填写的模型需当前账号与 CLI 支持。私人看板「分析 → 模型控制」的 Codex 卡片也可选择并保存模型：网页设置保存在当前数据库，优先于启动配置，重启后保留；选择「使用 CLI 默认模型」则不向 CLI 传入 `-m`。可选列表来自运行后端用户的 Codex 模型缓存，列表缺失时仍可保留当前配置或选择默认模型；模型名称本身不赋予访问权限。
+
+模型切换从下一轮完整分析生效，不打断在途分析，不立即触发新分析，不改变已有建议、条件单或模型启停状态。页面分开显示保存的后续模型、本轮模型和最近完成的模型。Linux 与 Windows 使用各自数据库和运行用户的模型列表。
+
+CLI 不在 PATH 时，设置 `GOLD_CODEX_CLI` 或 `GOLD_CLAUDE_CLI` 为可执行文件绝对路径。systemd 的 PATH 与交互终端可能不同。
 
 `GOLD_AI_ANALYSTS` 决定初始化哪些后端，网页模型开关决定这些后端是否参与分析。两者都满足才能运行。Windows 脚本的 `-EnableAI` 固定选择 Codex。
 
