@@ -143,6 +143,7 @@ ACCOUNT_OUTPUT_RULES="""- 只给启用账户提供建议。无输入填null，�
 DESKTOP_ORDER_OUTPUT_RULES = f"""- 自动挂单用 suggested_orders，按京东「1日」填 expires_at。同一批次选择挂单时，主动作填 wait 或 hold。
 - 支持自动提单：{'、'.join(f'{kind}（{label}）' for kind, label in ORDER_LABELS.items())}，均按价格和克重执行。
 - 五类合计每户最多{MAX_PENDING_CONDITIONAL_ORDERS}笔待成交单，组合单和部分成交单各占一笔。名额以已核实明细为准。
+- 京东同户单个触发价只能设置一笔订单，组合单两腿均占用价位；同批新单及已有待单不得共用触发价，冲突时重新规划。
 - 买入用 limit_buy，触发价低于本行买价，与 limit_buy_reviews 中 recommend 的价格、克重、截止一致，填写日线交易周期。
 - limit_sell 高于当前卖价；take_profit 的 price_cny 同样高于当前卖价。stop_loss 的 price_cny 低于当前卖价。三者填 loss_price_cny=null。
 - take_profit_stop_loss 的 price_cny 为止盈价，loss_price_cny 为止损价，须满足止损价＜当前卖价＜止盈价；任一触发只卖同一份 grams，克重只占用一次。所有止损腿引用同价且选卖出的下跌失效或风控情景；卖单合计核对可卖克重，禁止重复占用。

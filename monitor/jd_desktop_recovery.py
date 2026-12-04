@@ -4,6 +4,43 @@ ORDER_POPUP_TITLES = frozenset((
     '限价买入确认', '限价卖出确认', '止盈止损确认',
     '限价买入提交成功', '限价卖出提交成功', '止盈止损提交成功',
 ))
+ORDER_REJECTION_MESSAGES = frozenset(('单个价格只能设置一笔订单，建议重设价格后再试。',))
+
+
+def order_rejection(reader, bank):
+    """Recognize only an observed, non-transactional JD rejection, never a generic prompt."""
+    from .jd_desktop import ORDERS_PATH, conditional_tabs
+
+    pages = list(reader.products((bank,), ORDERS_PATH))
+    if len(pages) != 1 or not conditional_tabs(reader.labels(pages[0][1])):
+        return None
+    dialogs = reader.dialogs(pages[0][1])
+    if len(dialogs) != 1:
+        return None
+    labels = reader.labels(dialogs[0])
+    if (len(labels) in (2, 3) and labels[0] == '交易提示' and labels[1] in ORDER_REJECTION_MESSAGES
+            and (len(labels) == 2 or labels[2] == '我知道了')):
+        return dialogs[0], labels[1]
+    return None
+
+
+def dismiss_order_rejection(reader, bank):
+    from .jd_desktop import ORDERS_PATH, wait_for
+    from .jd_desktop_limit_buy import invoker
+
+    rejection = order_rejection(reader, bank)
+    if rejection is None:
+        return False
+    button = invoker(reader, rejection[0], '我知道了')
+    if button is None:
+        return False
+    reader.invoke(button)
+
+    def closed():
+        pages = list(reader.products((bank,), ORDERS_PATH))
+        return not pages or len(pages) == 1 and not reader.dialogs(pages[0][1])
+
+    return bool(wait_for(closed, bool))
 
 
 def close_icon(reader, dialog):
@@ -33,6 +70,8 @@ def dismiss_order_popup(reader, bank, *, expected_title=None):
     from .jd_desktop import ORDERS_PATH, conditional_tabs, wait_for
     from .jd_desktop_input import click_element
 
+    if expected_title is None and dismiss_order_rejection(reader, bank):
+        return True
     pages = list(reader.products((bank,), ORDERS_PATH))
     if len(pages) != 1 or not conditional_tabs(reader.labels(pages[0][1])):
         return False

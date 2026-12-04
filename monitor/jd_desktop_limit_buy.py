@@ -6,7 +6,7 @@ import re
 from .config import BJ
 from .jd_live_conditions import stamp
 from .jd_live_entry import same_order
-from .jd_live_proposals import ORDER_CAPACITY_MESSAGE, remaining_order_slots
+from .jd_live_proposals import ORDER_CAPACITY_MESSAGE, remaining_order_slots, trigger_conflict
 from .jd_live_readonly import accounts, age, review_context_current
 from .jd_live_semantics import blocking_checks
 from .participation_review import bank_cash
@@ -74,6 +74,8 @@ def current_plan(conn, bank, advice_id, order_index, now, *, kind="limit_buy", a
     if not grams or price <= 0 or price != price.quantize(Decimal("0.01")):
         raise LimitBuyError("京东无法按原参数填写价位或克重。")
     active_orders = [old for old in pending.get("records", []) if old.get("status") in ("pending", "partially_filled")]
+    if conflict := trigger_conflict(order, active_orders + orders[:order_index] + orders[order_index+1:]):
+        raise LimitBuyError(conflict)
     if any(old.get("kind") == kind and old.get("price_cny") == float(price)
            and old.get("loss_price_cny") == order.get("loss_price_cny")
            and old.get("grams") == float(grams) for old in active_orders):
@@ -534,6 +536,10 @@ def confirmation_dialog(reader, bank, plan):
 
 
 def confirmation_button(reader, bank, plan):
+    from .jd_desktop_recovery import order_rejection
+
+    if rejection := order_rejection(reader, bank):
+        raise LimitBuyError(rejection[1])
     dialog = confirmation_dialog(reader, bank, plan)
     if dialog is not None and order_terms_match(reader.labels(dialog), plan):
         return invoker(reader, dialog, "确认下单")
@@ -541,8 +547,10 @@ def confirmation_button(reader, bank, plan):
 
 
 def discard_confirmation(reader, bank, plan):
-    from .jd_desktop_recovery import dismiss_order_popup
+    from .jd_desktop_recovery import dismiss_order_popup, dismiss_order_rejection
 
+    if dismiss_order_rejection(reader, bank):
+        return True
     kind = plan.get('kind', 'limit_buy')
     title = '止盈止损确认' if kind in MONITOR_TYPES else f'限价{SIDES[kind]}确认'
     return dismiss_order_popup(reader, bank, expected_title=title)

@@ -1,5 +1,6 @@
 """Conditional-order drafts for manual confirmation; never calls a trading endpoint."""
 import json
+from decimal import Decimal
 from typing import Optional
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel,Field
@@ -9,6 +10,21 @@ from .jd_order_types import OrderKind
 
 MAX_PENDING_CONDITIONAL_ORDERS = 2
 ORDER_CAPACITY_MESSAGE = f'待成交条件单上限为{MAX_PENDING_CONDITIONAL_ORDERS}笔。名额不足时，须先核实已有委托已撤销、成交或到期。'
+
+
+def trigger_prices(order):
+    """JD reserves both trigger prices of a combination, regardless of its quantity."""
+    fields = ('price_cny', 'loss_price_cny') if order.get('kind') == 'take_profit_stop_loss' else ('price_cny',)
+    return {Decimal(str(value)) for key in fields
+            if (value := number(order.get(key))) is not None and value > 0}
+
+
+def trigger_conflict(order, others):
+    prices = trigger_prices(order)
+    conflicts = set().union(*(prices & trigger_prices(other) for other in others))
+    if conflicts:
+        return '京东单个触发价只能设置一笔订单（含组合单两腿）：' + '、'.join(format(p, '.2f') for p in sorted(conflicts)) + '元/克重复，须重新评估方案'
+    return None
 
 
 def remaining_order_slots(pending):
@@ -109,7 +125,8 @@ def validate_proposals(value,source,now):
         if order.get('action')=='sell':reserved_sell+=grams or 0
         elif order.get('action')=='buy':reserved_buy+=max((grams or 0)*(order.get('price_cny') or 0),(grams or 0)*((effective or order).get('price_cny') or 0))
     quote=source.get('quote') or {}
-    for order in proposals:
+    active_orders = [old for old in part.get('records', []) if old.get('status') in ('pending', 'partially_filled')]
+    for index, order in enumerate(proposals):
         checks=[];expiry=stamp(order['expires_at'])
         if expiry is None or expiry<=now:checks.append('条件单截止时间须含时区且晚于当前时间')
         if source.get('status')!='fresh' or quote.get('status')!='fresh':checks.append('账户或银行报价过期，需刷新后确认挂单')
@@ -117,6 +134,8 @@ def validate_proposals(value,source,now):
         signature=proposal_signature({'suggested_orders':[order]})[0]
         if signature in seen:checks.append('重复的条件单建议')
         seen.add(signature)
+        if warning := trigger_conflict(order, active_orders + proposals[:index] + proposals[index+1:]):
+            checks.append(warning)
         for pending in part.get('records',[]):
             if pending.get('status') not in ('pending','partially_filled'):continue
             if proposal_signature({'suggested_orders':[pending]})==[signature]:
