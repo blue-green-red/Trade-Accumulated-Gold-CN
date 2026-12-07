@@ -745,9 +745,10 @@ class DesktopReader:
 
     def close_orders_panel(self, bank):
         uia = self.uia
-        waiting = list(self.products((bank,), ORDERS_PATH))
-        if len(waiting) != 1:
-            raise ValueError("Cannot identify the page being closed")
+        waiting = list(self.products(tuple(PRODUCTS), ORDERS_PATH))
+        if not waiting or any(owner != bank or not conditional_tabs(self.labels(page)) or self.dialogs(page)
+                              for owner, page in waiting):
+            raise ValueError("Cannot safely identify the conditional order stack being closed")
         name = self.client.CreatePropertyCondition(uia.UIA_NamePropertyId, "返回")
         matches = [item for window in self.windows()
                    for item in self.elements(window, uia.TreeScope_Descendants, name)
@@ -758,29 +759,37 @@ class DesktopReader:
         self.invoke(matches[0])
 
     def return_from_orders(self, bank):
-        pages = list(self.products((bank,), ORDERS_PATH))
-        if not pages:
-            return
-        if len(pages) != 1:
-            raise ValueError("Cannot identify one conditional order page")
-        _, page = pages[0]
-        if not conditional_tabs(self.labels(page)):
-            raise ValueError("The conditional order page cannot be safely closed")
-        if self.dialogs(page):
-            from .jd_desktop_recovery import dismiss_order_popup
-
-            if not dismiss_order_popup(self, bank):
-                raise ValueError('The conditional order popup could not be safely dismissed')
+        # JD can leave multiple visible documents for stacked order views. Use
+        # the unique Back control once per observed decrease, never an arbitrary
+        # document index or repeated clicks without a verified navigation result.
+        for _ in range(8):
             pages = list(self.products((bank,), ORDERS_PATH))
             if not pages:
-                self.landing_page(bank)
                 return
-            if len(pages) != 1 or self.dialogs(pages[0][1]) or not conditional_tabs(self.labels(pages[0][1])):
-                raise ValueError('The conditional order popup is still present')
-        self.close_orders_panel(bank)
-        if not wait_for(lambda: not list(self.products((bank,), ORDERS_PATH))
-                        and len(list(self.products((bank,)))) == 1, bool):
-            raise ValueError("Could not verify the gold product page after returning")
+            if any(owner != bank or not conditional_tabs(self.labels(page)) for owner, page in pages):
+                raise ValueError("The conditional order page cannot be safely closed")
+            if any(self.dialogs(page) for _, page in pages):
+                from .jd_desktop_recovery import dismiss_order_popup
+
+                if len(pages) != 1 or not dismiss_order_popup(self, bank):
+                    raise ValueError('The conditional order popup could not be safely dismissed')
+                pages = list(self.products((bank,), ORDERS_PATH))
+                if not pages:
+                    self.landing_page(bank)
+                    return
+                if len(pages) != 1 or self.dialogs(pages[0][1]) or not conditional_tabs(self.labels(pages[0][1])):
+                    raise ValueError('The conditional order popup is still present')
+            count = len(pages)
+            self.close_orders_panel(bank)
+            remaining = wait_for(lambda: list(self.products((bank,), ORDERS_PATH)),
+                                 lambda current: len(current) < count)
+            if remaining is None:
+                raise ValueError("Conditional order Back did not reduce the page stack")
+            if not remaining:
+                if not wait_for(lambda: len(list(self.products((bank,)))) == 1, bool):
+                    raise ValueError("Could not verify the gold product page after returning")
+                return
+        raise ValueError("Conditional order recovery reached the page stack limit")
 
     def refresh_panels(self, bank):
         """Fetch supplemental data and return to the landing page when possible."""
