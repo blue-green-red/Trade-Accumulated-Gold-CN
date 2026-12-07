@@ -1,6 +1,7 @@
 """Verify, prepare and confirm user-selected JD desktop limit orders."""
 from datetime import timedelta
 from decimal import Decimal
+import logging
 import re
 
 from .config import BJ
@@ -673,7 +674,7 @@ def submitted_order_panel(reader, bank, plan):
 
 
 def return_after_submission(reader, bank, panel):
-    from .jd_desktop import UI_READ_ERRORS, wait_for
+    from .jd_desktop import UI_READ_ERRORS, retry_ui, wait_for
 
     def landing_visible():
         try:
@@ -682,6 +683,8 @@ def return_after_submission(reader, bank, panel):
             return False
         return True
 
+    if landing_visible():
+        return True
     try:
         dismiss = next((control for label in ("完成", "知道了", "关闭", "继续操作")
                         if (control := invoker(reader, panel, label)) is not None), None)
@@ -689,10 +692,14 @@ def return_after_submission(reader, bank, panel):
             reader.invoke(dismiss)
             if wait_for(landing_visible, bool, timeout=2):
                 return True
-        reader.close_orders_panel(bank)
     except (ValueError, *UI_READ_ERRORS):
-        # Navigation failures cannot undo or repeat the submitted order.
+        # A success panel can be replaced while locating its close control.
+        # Continue recovery with fresh nodes; never repeat the submitted order.
         pass
+    try:
+        retry_ui(lambda: reader.return_from_orders(bank), '提交成功后返回积存金首页')
+    except (ValueError, *UI_READ_ERRORS) as exc:
+        logging.getLogger(__name__).warning('京东已显示提交成功，但返回首页失败 (%s)', type(exc).__name__)
     return bool(wait_for(landing_visible, bool))
 
 
@@ -739,4 +746,6 @@ def confirm(reader, bank, plan, before_click):
     if panel is not None:
         result["order_submitted"] = True
         result["returned_home"] = return_after_submission(reader, bank, panel)
+        if not result['returned_home']:
+            result['message'] = '京东已显示提交成功，但返回积存金主页未通过核实；请勿重复提交，需恢复主页并刷新待成交核实。'
     return result
