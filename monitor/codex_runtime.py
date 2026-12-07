@@ -179,7 +179,7 @@ def run_locked(analyst,context,usage,*,frozen_request=None):
     schema=frozen_request['schema'] if frozen_request else strict_schema(result_model.model_json_schema())
     system=frozen_request['system'] if frozen_request else analyst.analysis_system(context)
     restrict_local_tools = bool(frozen_request) or settings.ai_trading_mode == 'live_only'
-    allow_evidence_router = bool(not frozen_request and context.get('live_readonly_accounts'))
+    allow_evidence_router = bool(not frozen_request and not usage.get('_frozen_no_tools') and context.get('live_readonly_accounts'))
     fingerprint=hashlib.sha256(dumps([system,schema,analyst.model,settings.ai_max_searches,settings.ai_history_max_queries,
                                       restrict_local_tools]).encode()).hexdigest()
     session,reset=choose_session(previous,fingerprint,generation,settings,now) if persistent else (None,'disabled')

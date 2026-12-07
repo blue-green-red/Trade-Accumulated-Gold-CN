@@ -36,6 +36,7 @@ class EventTimingTests(unittest.TestCase):
 
     def tearDown(self):
         self.store.conn.close()
+        self.doCleanups()  # Close extra Monitor connections before deleting the Windows DB file.
         self.tmp.cleanup()
 
     def context(self, ids=()):

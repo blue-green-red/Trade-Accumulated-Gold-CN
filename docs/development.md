@@ -17,6 +17,7 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 | `monitor/jd_live_sync.py` | 共用采集入口，按 `web/desktop` 选择来源；桌面工作串行处理 |
 | `monitor/jd_live_readonly.py` | 银行启用、账户快照、时效、版本和模型输入 |
 | `monitor/jd_live_advice.py` 及 `jd_live_*` | 建议结构、策略、风险、路径、订单与复评校验 |
+| `monitor/jd_plan_repair.py` | 桌面 Codex 委托校验失败后、发布前最多一次的账户方案修正，不执行订单 |
 | `monitor/jd_live_entry.py`、`jd_order_terms.py` | 新买单／已保留买单的评估匹配、剩余数量及订单显示精度比较 |
 | `monitor/jd_exit_layers.py` | 不同仓位退出价的数量归属校验，与路径复评共用 |
 | `monitor/jd_replacement_intents.py` | 拟换方案存储、撤后输入衔接及新分析的沿用／改动记录，不提交委托 |
@@ -71,6 +72,14 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 
 `next_orders` 和 `exit_layers` 是模型提供的结构；`replacement_review`、`retained_order_key`、`layer_boundaries` 是校验或存储阶段产生的关联信息。完整业务行为见[共用条件单规则](usage.md#自动条件单规则)，不在 Windows 和 Linux 各维护一套匹配或资金逻辑。
 
+### 发布前委托修正
+
+`jd_plan_repair` 仅用于 Codex、`live_only`、桌面来源且账户／报价／完整待成交已核实的输入。预检和最终发布共用 `jd_live_advice.validate_order_plan`，覆盖结构、数量与资金、名额、两腿触发价、风险情景、买入评估及路径规则；最终发布仍保留行情、时效、账户版本和买入优势等独立检查。
+
+校验失败才追加一条简短修正指令，并复用现有策略／输出常量，不扩充正常提示词。修正沿用同一模型及快照，关闭搜索、历史／网页工具和会话续接，只接收账户 Schema；仅合并出错银行通过复核的委托方案，保留原研究和其他银行结果。即时动作、克重、入场字段、判断周期及有效期不能由修正改写。没有可执行替代方案或仍不合规时保留原阻断，最多调用一次。修正前后检查模型代际、账户版本和行情保护，变化即弃用；不主动刷新桌面或调用交易连接层。
+
+额外调用在 `ai_runs` 独立计普通额度，不占紧急预留；token 合并在父轮统计，子行用 `tokens_reported_in_parent` 标识，避免重复计费统计。发布的账户建议保存 `order_repair`，总报告保存 `_order_plan_repairs`，状态区分 `resolved / unresolved / deferred / skipped / discarded / failed`。同一压缩归档保存 `order_plan_repair_feedback`、`order_plan_repair_output`（已返回时）、`order_plan_repair_result` 以及这次实际请求与响应；旧分析不回填修正结果。
+
 ## 前端构建与发布
 
 构建环境用 Node.js 22.12+，安装依赖后可分别构建私人页或两套页面：
@@ -116,6 +125,7 @@ python tests/run_open_market.py
 
 ```bash
 python -m unittest discover -s tests -p test_live_retained_buy.py
+python -m unittest discover -s tests -p test_jd_plan_repair.py
 python -m unittest discover -s tests -p test_live_order_improvements.py
 python -m unittest discover -s tests -p test_jd_desktop_return.py
 python -m unittest discover -s tests -p test_desktop_restart.py

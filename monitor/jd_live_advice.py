@@ -154,9 +154,23 @@ def prompt_for(context):
 
 
 
+def validate_order_plan(value,source,now,minimum=None,*,downside=False,entry=False,path=False):
+    """Shared pure validation for publication and bounded model correction."""
+    from .jd_live_conditions import validate_structure
+    from .jd_live_risk import validate_downside
+    from .jd_live_entry import validate as validate_entry
+    from .jd_live_path import validate as validate_path
+    return [*validate_structure(value,source,now,minimum_buy_grams=minimum),
+            *validate_proposals(value,source,now),
+            *validate_downside(value,source,require=downside),
+            *validate_entry(value,source,now,require=entry),
+            *minimum_buy_checks(value,minimum),
+            *validate_path(value,source,now,require=path)]
+
+
 def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entry_warnings=None,entry_routes=None,
          submitted_price_events=(),bank_price_guards=None,*,require_buy_payoff=False,require_trade_horizon=False,
-         require_entry_band=False, require_daily_horizon=False):
+         require_entry_band=False, require_daily_horizon=False,order_repairs=None):
     if not inputs:return
     now=now or datetime.now(timezone.utc)
     from .jd_live_readonly import enabled_banks,buy_minimums,effective_buy_minimum
@@ -226,16 +240,9 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
                 if entry and value['grams']*entry>free_cash+1e-8:
                     warnings.append('新增买入与待成交买单的预算合计超过本户可用资金')
         if value['action'] in ('buy','sell') and value['price_condition']!='none' and value['price_cny'] is None:warnings.append('价格条件缺少价格')
-        from .jd_live_conditions import validate_structure
-        warnings.extend(validate_structure(value,source,now,minimum_buy_grams=minimum))
-        warnings.extend(validate_proposals(value,source,now))
-        from .jd_live_risk import annotate,buy_sizing,protection_state,validate_downside
-        warnings.extend(validate_downside(value,source,require=strict_downside))
-        from .jd_live_entry import validate as validate_entry
-        warnings.extend(validate_entry(value,source,now,require=strict_entry))
-        warnings.extend(minimum_buy_checks(value,minimum))
-        from .jd_live_path import validate as validate_path
-        warnings.extend(validate_path(value,source,now,require=strict_path))
+        warnings.extend(validate_order_plan(value,source,now,minimum,downside=strict_downside,
+                                            entry=strict_entry,path=strict_path))
+        from .jd_live_risk import annotate,buy_sizing,protection_state
         if value.get('requires_buy_payoff'):
             from .jd_live_buy_guard import buy_payoff_warning
             cap = (value.get('entry_band') or {}).get('upper_buy_cny')
@@ -274,6 +281,7 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         if not bank_guard:
             set_watch(conn,bank,analyst,value,source,now,minimum,include_sampled_breakouts=not require_daily_horizon)
         value['validation_version']=1
+        if (order_repairs or {}).get(bank):value['order_repair']=order_repairs[bank]
         duration = value['valid_for_minutes']
         expires_at = (now + timedelta(minutes=duration)).isoformat() if duration is not None else None
         cursor=conn.execute('INSERT OR IGNORE INTO jd_live_advice(bank,analyst,view_id,created_at,expires_at,snapshot_revision,advice_json) VALUES(?,?,?,?,?,?,?)',

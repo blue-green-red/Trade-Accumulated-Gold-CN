@@ -403,6 +403,7 @@ class AIAnalyst:
         usage["performance"]={"input_chars_before":before_chars,"input_chars_after":after_chars}
         training.add("model_context",model_context)
         if run_id: store.set_state(f"ai_model_input:{run_id}:{self.analyst}",context)
+        order_repairs={}
         try:
             if self.backend == "api":
                 notes, sources, view = self._run_api_autonomous(model_context, usage)
@@ -410,6 +411,9 @@ class AIAnalyst:
                 notes, sources, view = self._run_codex(model_context, usage)
             else:
                 notes, sources, view = self._run_claude_code(model_context, usage)
+            from .jd_plan_repair import repair as repair_order_plan
+            view,order_repairs=repair_order_plan(self,store,view,entry_context.get('live_readonly_accounts'),
+                                                model_context,usage,attempt,clock=utc_now)
             if context.get("trading_accounts"):
                 decision_type(self.settings).model_validate(view.model_dump()["account_decisions"])
         except Exception as exc:
@@ -461,6 +465,7 @@ class AIAnalyst:
                 for mode,a in context["trading_accounts"]["accounts"].items()}
             data["_trading_version"] = policy_version(self.settings)
         data["_control_generation"] = self._generation
+        if order_repairs:data['_order_plan_repairs']=order_repairs
         for up, down in (("p_up_3d", "p_down_3d"), ("p_up_3m", "p_down_3m")):   # 截断到 0~1，两者之和不超过 1
             data[up], data[down] = (min(max(float(data[k]), 0.0), 1.0) for k in (up, down))
             if data[up] + data[down] > 1:
@@ -542,7 +547,7 @@ class AIAnalyst:
                 entry_warnings=entry_warnings,entry_routes=submitted_routes(entry_context,covered_ids),
                 submitted_price_events=price_events, bank_price_guards=bank_guards, require_buy_payoff=True,
                 require_daily_horizon=self.settings.ai_trading_mode=='live_only',
-                require_entry_band=self.settings.ai_trading_mode=='live_only')
+                require_entry_band=self.settings.ai_trading_mode=='live_only',order_repairs=order_repairs)
         store.conn.execute("UPDATE ai_runs SET status='completed',completed_at=?,view_rowid=? WHERE id=?",(view_ts,cur.lastrowid,attempt))
         if not guard.get("invalidated_at"):
             pending_entry_ids = set()
