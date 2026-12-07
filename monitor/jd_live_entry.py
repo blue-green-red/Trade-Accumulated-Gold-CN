@@ -44,6 +44,27 @@ def same_order(review,order):
             and review.get('grams')==order.get('grams') and stamp(review.get('expires_at'))==stamp(order.get('expires_at')))
 
 
+def retained_order(review,value,source,now):
+    """Match a single verified, explicitly kept buy; never authorizes a new draft."""
+    part=source.get('pending_orders') or {}
+    if (source.get('status')!='fresh' or (source.get('quote') or {}).get('status')!='fresh'
+            or part.get('status')!='fresh' or part.get('complete') is not True):
+        return None
+    from .jd_order_terms import same_order as same_terms
+    proposed={'kind':'limit_buy','grams':review.get('grams'),'price_cny':review.get('entry_price_cny'),
+              'loss_price_cny':None,'expires_at':review.get('expires_at')}
+    matches=[]
+    for order in part.get('records',[]):
+        if (order.get('action')!='buy' or order.get('status') not in ('pending','partially_filled')
+                or (expiry:=stamp(order.get('expires_at'))) is None or expiry<=now
+                or not same_terms(order,proposed)):
+            continue
+        management=[item for item in value.get('order_management',[]) if item.get('order_key')==order.get('order_key')]
+        if len(management)==1 and management[0].get('action')=='keep' and not management[0].get('checks'):
+            matches.append(order)
+    return matches[0] if len(matches)==1 else None
+
+
 def signature(value):
     """Only changes to an actually recommended new draft are actionable strategy changes."""
     value=value or {}
@@ -57,6 +78,7 @@ def validate(value,source,now,require=False):
     warnings=[];reviews=value.get('limit_buy_reviews',[]);orders=value.get('suggested_orders',[])
     price=quote_price(source);cash=number(source.get('cash_cny'))
     for review in reviews:
+        review.pop('retained_order_key',None)
         # Rejected plans are explanations, never current candidates or executable buy drafts.
         if review['decision']=='not_worthwhile':
             review['checks']=[];review['metrics']=None
@@ -74,7 +96,10 @@ def validate(value,source,now,require=False):
             elif entry is not None and (net_target:=cost_reference(target,fee)) and net_target['net_sell_price_cny']<=entry+1e-8:
                 checks.append('低位候选的目标扣除本行卖费后无收益空间')
             matching=[o for o in orders if same_order(review,o)]
-            if not matching:checks.append('推荐评估缺少同参数限价买单')
+            kept=retained_order(review,value,source,now) if not matching else None
+            if kept is not None:
+                review['retained_order_key']=kept['order_key']
+            elif not matching:checks.append('推荐评估缺少同参数限价买单')
             elif any(o.get('checks') for o in matching):checks.append('对应买单的报价、资金占用或期限需核对')
         review['checks']=checks
         review['metrics']=metrics(review,source)
@@ -98,7 +123,7 @@ def format_reviews(value):
             lines.extend(('未采纳方案复核（不是当前候选）：',r['basis'],r['reason']))
             continue
         if r.get('checks'):continue
-        lines.append('低位买入评估：'+DECISIONS[r['decision']])
+        lines.append('低位买入评估：'+('保留已有买单' if r.get('retained_order_key') else DECISIONS[r['decision']]))
         known=[f'{label}{r[key]:g}元/克' for key,label in (('entry_price_cny','入场≤'),('target_price_cny','目标'),('risk_exit_cny','新增退出参考')) if r.get(key) is not None]
         if r.get('grams') is not None:known.append(f"{r['grams']:g}克")
         expires=stamp(r.get('expires_at'))

@@ -32,7 +32,9 @@ const decisions = {
           ? "候选需核对"
           : !active || pastDeadline(item)
             ? "历史候选 · 需重新核对"
-            : decisions[item.decision] || "待核对"
+            : item.retained_order_key
+              ? "保留已有买单"
+              : decisions[item.decision] || "待核对"
       }}</strong>
       <div class="live-advice-values">
         <div>
@@ -48,7 +50,9 @@ const decisions = {
           <div class="v">{{ num(item.risk_exit_cny) }} 元/克</div>
         </div>
         <div>
-          <div class="l">候选数量</div>
+          <div class="l">
+            {{ item.retained_order_key ? "待成交数量" : "候选数量" }}
+          </div>
           <div class="v">{{ quantity(item.grams) }}</div>
         </div>
       </div>
@@ -63,7 +67,8 @@ const decisions = {
           {{ signed(item.metrics.net_exit_return_pct) }}%
         </div>
         <div v-if="item.metrics.budget_cny != null">
-          候选金额 {{ money(item.metrics.budget_cny) }}
+          {{ item.retained_order_key ? "已有买单金额" : "候选金额" }}
+          {{ money(item.metrics.budget_cny) }}
         </div>
         <div v-if="item.metrics.position_after_pct != null">
           独立买入后黄金仓位约 {{ num(item.metrics.position_after_pct, 1) }}%

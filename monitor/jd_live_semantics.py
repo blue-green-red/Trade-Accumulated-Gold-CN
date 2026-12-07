@@ -13,7 +13,7 @@ def minimum_buy_checks(value, minimum):
     quantities.extend(order.get('grams') for order in value.get('suggested_orders', [])
                       if order.get('kind') == 'limit_buy')
     quantities.extend(review.get('grams') for review in value.get('limit_buy_reviews', [])
-                      if review.get('decision') == 'recommend')
+                      if review.get('decision') == 'recommend' and not review.get('retained_order_key'))
     for item in value.get('order_management', []):
         replacement = item.get('effective_replacement') or {}
         if item.get('action') == 'replace' and replacement.get('action') == 'buy':

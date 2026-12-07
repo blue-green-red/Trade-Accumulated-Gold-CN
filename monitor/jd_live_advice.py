@@ -228,12 +228,12 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         if value['action'] in ('buy','sell') and value['price_condition']!='none' and value['price_cny'] is None:warnings.append('价格条件缺少价格')
         from .jd_live_conditions import validate_structure
         warnings.extend(validate_structure(value,source,now,minimum_buy_grams=minimum))
-        warnings.extend(minimum_buy_checks(value,minimum))
         warnings.extend(validate_proposals(value,source,now))
         from .jd_live_risk import annotate,buy_sizing,protection_state,validate_downside
         warnings.extend(validate_downside(value,source,require=strict_downside))
         from .jd_live_entry import validate as validate_entry
         warnings.extend(validate_entry(value,source,now,require=strict_entry))
+        warnings.extend(minimum_buy_checks(value,minimum))
         from .jd_live_path import validate as validate_path
         warnings.extend(validate_path(value,source,now,require=strict_path))
         if value.get('requires_buy_payoff'):

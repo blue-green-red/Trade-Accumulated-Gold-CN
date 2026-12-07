@@ -215,13 +215,19 @@ def buy_sizing(advice):
         grams = number(review.get('grams'))
         if grams or candidate_target:
             entry = float(review['entry_price_cny'])
-            included = grams and review['decision'] == 'recommend' and any(same_order(review, order) for order in orders)
+            retained = bool(review.get('retained_order_key'))
+            included = grams and review['decision'] == 'recommend' and (retained or any(same_order(review, order) for order in orders))
             others = committed(planned_grams + immediate_grams - (grams if included else 0.),
                                planned_cost + immediate_cost - (grams * entry if included else 0.))
-            metrics = buy_size_metrics(advice, entry, grams, target=candidate_target,
+            illustration = advice
+            if retained and (available := number(advice.get('input_participation_cash_cny'))) is not None:
+                # This order's reservation is already deducted from free cash.
+                illustration = {**advice,'input_participation_cash_cny':available + grams * entry}
+            metrics = buy_size_metrics(illustration, entry, grams, target=candidate_target,
                                        exit_price=number(review.get('risk_exit_cny')), committed=others)
             if grams or metrics.get('target_add_grams'):
-                result.append({'kind': review['decision'], **metrics})
+                result.append({'kind': review['decision'], **metrics,
+                               **({'retained_order_key':review['retained_order_key']} if retained else {})})
     return result
 
 

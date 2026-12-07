@@ -163,15 +163,18 @@ const thesisStates = {
         class="sub"
       >
         <strong>{{
-          {
-            immediate: "本轮买入",
-            recommend: "限价买入建议",
-            needs_review: "回调复评情景",
-          }[size.kind]
+          size.retained_order_key
+            ? "保留已有买单"
+            : {
+                immediate: "本轮买入",
+                recommend: "限价买入建议",
+                needs_review: "回调复评情景",
+              }[size.kind]
         }}</strong>
         · 按 {{ num(size.entry_price_cny) }} 元/克
         <template v-if="size.suggested_grams != null">
-          · 建议 {{ num(size.suggested_grams, 4) }} 克</template
+          · {{ size.retained_order_key ? "待成交" : "建议" }}
+          {{ num(size.suggested_grams, 4) }} 克</template
         >
         <div v-if="size.target_add_grams != null">
           达到 {{ num(size.target_position_pct) }}% 总仓位约需追加
@@ -198,7 +201,13 @@ const thesisStates = {
           }}。
         </div>
         <div v-if="size.spending_cny != null">
-          {{ size.suggested_grams == null ? "按目标估算" : "按建议估算" }}投入
+          {{
+            size.retained_order_key
+              ? "已有买单占用"
+              : size.suggested_grams == null
+                ? "按目标估算投入"
+                : "按建议估算投入"
+          }}
           {{ num(size.spending_cny) }} 元
           <template v-if="size.spending_nav_pct != null">
             · 占净值 {{ num(size.spending_nav_pct) }}%</template
@@ -209,7 +218,12 @@ const thesisStates = {
         </div>
         <div v-if="size.cash_cap_grams != null || size.risk_cap_grams != null">
           <template v-if="size.cash_cap_grams != null"
-            >扣现有买单后现金可买 {{ num(size.cash_cap_grams) }} 克</template
+            >{{
+              size.retained_order_key
+                ? "扣其他买单后可支持"
+                : "扣现有买单后现金可买"
+            }}
+            {{ num(size.cash_cap_grams) }} 克</template
           >
           <template
             v-if="size.cash_cap_grams != null && size.risk_cap_grams != null"
