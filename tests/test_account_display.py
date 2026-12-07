@@ -4,7 +4,7 @@ from datetime import timedelta
 import unittest
 
 from monitor.jd_desktop import parse_product
-from monitor.jd_live_readonly import accounts, model_input, record_success
+from monitor.jd_live_readonly import accounts, model_input, record_success, declare_full_position, review_context_current
 from monitor.mobile_data import live_summary, live_fields
 import test_live_proposals as fixtures
 
@@ -24,23 +24,37 @@ class AccountDisplayTests(unittest.TestCase):
         self.assertIsNone(ambiguous['average_cost_cny'])
         self.assertIsNone(ambiguous['holding_pnl_cny'])
 
-    def test_stale_balance_has_display_observation_but_cannot_enter_model_budget(self):
+    def test_verified_balance_has_no_time_expiry_and_keeps_original_observation(self):
         f=fixtures.LiveProposalTests();f.setUp();self.addCleanup(f.tearDown)
-        stale=(fixtures.NOW-timedelta(minutes=8)).isoformat()
         data=deepcopy(f.data)
         data.update(source='desktop',cash_source='jd_desktop_gold_account',cash_cny=1200)
-        data['component_times']={**data.get('component_times',{}),'cash_balance':stale}
-        record_success(f.s.conn,'zheshang',data,fixtures.NOW.isoformat())
-        row=accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]
-        self.assertIsNone(row['cash_cny'])
-        self.assertEqual(row['cash_observation'],{'status':'stale','amount_cny':1200,'observed_at':stale})
-        self.assertEqual(live_fields(row)['cash_observation']['status'],'stale')
-        sent=model_input(f.s.conn,fixtures.NOW)['accounts']['zheshang']
-        self.assertIsNone(sent['cash_cny'])
-        self.assertNotIn('cash_observation',sent)
+        for minutes in (8, 60, 30*24*60):
+            observed=(fixtures.NOW-timedelta(minutes=minutes)).isoformat()
+            data['component_times']={**data.get('component_times',{}),'cash_balance':observed}
+            record_success(f.s.conn,'zheshang',data,fixtures.NOW.isoformat())
+            row=accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]
+            self.assertEqual(row['cash_cny'],1200)
+            self.assertEqual(row['cash_observation'],{'status':'fresh','amount_cny':1200,'observed_at':observed})
+            self.assertEqual(live_fields(row)['cash_observation']['observed_at'],observed)
+            sent=model_input(f.s.conn,fixtures.NOW)['accounts']['zheshang']
+            self.assertEqual(sent['cash_cny'],1200)
+            self.assertNotIn('cash_observation',sent)
         data['cash_cny']=0;data['component_times']['cash_balance']=fixtures.NOW.isoformat()
         record_success(f.s.conn,'zheshang',data,fixtures.NOW.isoformat())
         self.assertEqual(accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]['cash_observation']['status'],'fresh')
+
+    def test_old_electronic_balance_does_not_fall_back_to_an_invalid_cash_declaration(self):
+        f=fixtures.LiveProposalTests();f.setUp();self.addCleanup(f.tearDown)
+        f.data.update(source='desktop',cash_source='jd_desktop_gold_account',cash_cny=1200)
+        f.data['component_times']['cash_balance']=(fixtures.NOW-timedelta(days=1)).isoformat()
+        f.snapshot()
+        declare_full_position(f.s.conn,'zheshang',fixtures.NOW.isoformat())
+        f.saved()
+        value=f.latest()
+        account=accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]
+        self.assertEqual(account['cash_cny'],1200)
+        self.assertEqual(account['cash_source'],'jd_desktop_gold_account')
+        self.assertTrue(review_context_current(f.s.conn,account,value))
 
     def test_compact_summary_keeps_freshness_and_complete_reason_without_full_orders(self):
         reason='比较增持、持有和减仓的费后结果。'*20+'结束。'

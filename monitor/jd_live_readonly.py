@@ -12,7 +12,7 @@ STALE_SECONDS=1800
 CONTROL_KEY='jd_live_banks'
 BUY_MINIMUMS_KEY = 'jd_live_buy_minimums'
 ELECTRONIC_ACCOUNT_SOURCES = ('jd_electronic_account_api', 'jd_desktop_gold_account')
-DESKTOP_CASH_MAX_AGE = 360
+DESKTOP_SELLABLE_MAX_AGE = 360
 DESKTOP_BUY_RULE_MAX_AGE = 900
 
 
@@ -137,12 +137,6 @@ def declared_cash_context(snapshot, declared_at, anchor, invalidated_at):
     return valid, revision
 
 
-def desktop_cash_stale(snapshot, now):
-    return snapshot.get('cash_source') == 'jd_desktop_gold_account' and not (
-        0 <= age(snapshot.get('component_times', {}).get('cash_balance'), now) <= DESKTOP_CASH_MAX_AGE
-    )
-
-
 def review_context_current(conn, account, advice):
     """Check the latest advice, its model generation and the verified bank revision."""
     from .controls import control
@@ -167,8 +161,7 @@ def review_context_current(conn, account, advice):
     if row[4] is not None:
         snapshot = {**json.loads(row[4]), 'revision': revision}
         if (snapshot.get('cash_source') not in ELECTRONIC_ACCOUNT_SOURCES
-                or snapshot.get('cash_cny') is None
-                or desktop_cash_stale(snapshot, datetime.now(timezone.utc))):
+                or snapshot.get('cash_cny') is None):
             _, revision = declared_cash_context(snapshot, *row[5:])
     return row[1] == revision == account.get('revision', revision)
 
@@ -273,7 +266,7 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
         if snap.get('source') == 'desktop':
             row['holding_pnl_basis'] = 'jd_desktop_display'
             sellable_at = (row.get('component_times') or {}).get('sellable_grams')
-            if sellable_at and (not fresh or not 0 <= age(sellable_at, now) <= DESKTOP_CASH_MAX_AGE):
+            if sellable_at and (not fresh or not 0 <= age(sellable_at, now) <= DESKTOP_SELLABLE_MAX_AGE):
                 row['sellable_grams'] = None
                 row['coverage'] = {**(row.get('coverage') or {}), 'sellable_grams': 'stale'}
             if fresh:
@@ -313,11 +306,8 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
         row['order_history']=list(combined.values())
         declaration=declarations.get(bank)
         row.update(cash_source=snap.get('cash_source','unknown'),cash_declared_at=None,position_pct=None)
-        if row['cash_source'] == 'jd_desktop_gold_account' and (not fresh or desktop_cash_stale(row, now)):
-            # Presentation only: model_input deliberately excludes this historical balance.
-            row['cash_observation']={'status':'stale','amount_cny':row.get('cash_cny'),
-                                     'observed_at':(row.get('component_times') or {}).get('cash_balance')}
-            row.update(cash_cny=None, cash_source='unknown')
+        # Keep the last verified balance and its original timestamp without a TTL.
+        # Desktop collection invalidates it on observed account/trade changes.
         api_cash=row['cash_source'] in ELECTRONIC_ACCOUNT_SOURCES and row.get('cash_cny') is not None
         if declaration and not api_cash:
             row['cash_declared_at']=declaration[2]
