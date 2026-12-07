@@ -25,6 +25,10 @@ ORDER_IDENTITY = ("order_key", "action", "kind", "status", "grams", "filled_gram
                   "price_condition", "price_cny", "loss_price_cny", "expires_at")
 
 
+def same_identity(order, plan):
+    return all(order.get(k) == plan.get(k) for k in ORDER_IDENTITY)
+
+
 def claim_key(bank, plan):
     return f"jd_desktop_cancel_claim:{bank}:{plan['order_key']}"
 
@@ -111,7 +115,8 @@ def pending_rows(labels, bank):
         keys.add(key)
         rows.append(({"order_key": key, "action": action, "kind": kind, "status": "pending",
                       "grams": float(grams), "filled_grams": None, "price_condition": condition,
-                      "price_cny": float(price), "loss_price_cny": float(loss) if combo else None, "expires_at": expires_at}, original_labels))
+                      "price_cny": float(price), "loss_price_cny": float(loss) if combo else None,
+                      "expires_at": expires_at, "expires_at_precision": "minute"}, original_labels))
     return rows if offset == len(contents) else None
 
 
@@ -203,7 +208,7 @@ def cancellation_confirmation(reader, bank, plan):
     if page_labels.count(CONFIRM_TITLE) != 1:
         return None
     rows = pending_rows(page_labels[:page_labels.index(CONFIRM_TITLE)], bank)
-    if not any(order == plan for order, _ in rows or ()):
+    if not any(same_identity(order, plan) for order, _ in rows or ()):
         return None
     labels = reader.labels(dialog)
     title = ORDER_TITLES[plan["kind"]]
@@ -264,7 +269,7 @@ def cancellation_payment(reader, bank, plan):
     if labels.count("支付密码验证") != 1:
         return False
     rows = pending_rows(labels[:labels.index("支付密码验证")], bank)
-    return any(order == plan for order, _ in rows or ())
+    return any(same_identity(order, plan) for order, _ in rows or ())
 
 
 def cancellation_success(reader, bank, plan):
@@ -298,7 +303,7 @@ def cancel(reader, bank, plan, before_click):
     def verified_button():
         page = reader.waiting_page(bank)
         rows = pending_rows(reader.labels(page), bank) if page is not None else None
-        match = next((row for order, row in rows or () if order == plan), None)
+        match = next((row for order, row in rows or () if same_identity(order, plan)), None)
         return row_cancel_button(reader, page, match) if match is not None else None
 
     button = wait_for(verified_button, bool)
@@ -355,4 +360,5 @@ def finish_cancel(reader, bank, plan, *, confirmation_sent=False, before_confirm
             returned = True
         except Exception:
             pass
-    return {"order_removed_from_pending": removed, "payment_pin_entered": entered, "returned_home": returned}
+    return {"order_removed_from_pending": removed, "payment_pin_entered": entered, "returned_home": returned,
+            "cancellation_receipt_confirmed": bool(outcome and outcome[0] == 'success' and removed)}

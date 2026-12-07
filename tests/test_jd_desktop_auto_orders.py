@@ -361,7 +361,7 @@ class DesktopAutoOrdersTests(unittest.TestCase):
         self.assertEqual(publish(3, suggested_orders=[sell], order_management=[{**cancel, "action": "keep"}, keep_other]),
                          (None, "order_capacity_reached"))
         candidate, _ = publish(4, suggested_orders=[sell], order_management=[cancel, keep_other])
-        self.assertEqual(candidate, ("cancel_limit_order", 0, old))
+        self.assertEqual(candidate, ("cancel_limit_order", 0, {k:v for k,v in old.items() if k != 'expires_at_precision'}))
         self.assertEqual(publish(5, order_management=[{**cancel, "order_key": "0"*24}, keep_other]),
                          (None, "cancellation_unverified"))
         record_waiting([*TABS, "等待中(1)", *HEADERS, *other_row, *HISTORY])
@@ -382,7 +382,7 @@ class DesktopAutoOrdersTests(unittest.TestCase):
         confirmed, = record_waiting([*TABS, "等待中(1)", *HEADERS, *stop_row, *HISTORY])
         self.assertTrue(auto.matches_pending({"action": "execute_stop_loss", "plan": candidate[2]}, [confirmed]))
         cancel = {"action": "cancel", "order_key": confirmed["order_key"], "reason": "保护边界已更新。"}
-        self.assertEqual(publish(9, order_management=[cancel])[0], ("cancel_limit_order", 0, confirmed))
+        self.assertEqual(publish(9, order_management=[cancel])[0], ("cancel_limit_order", 0, {k:v for k,v in confirmed.items() if k != 'expires_at_precision'}))
 
         record_waiting([*TABS, "等待中", "还没有限价订单哦", *HISTORY])
         candidate, _ = publish(10, suggested_orders=[{**sell, "kind": "take_profit"}])
@@ -400,7 +400,7 @@ class DesktopAutoOrdersTests(unittest.TestCase):
         self.assertTrue(auto.matches_pending(request, [combined]))
         self.assertFalse(auto.matches_pending(request, [{**combined, "loss_price_cny": 754}]))
         cancel = {"action": "cancel", "order_key": combined["order_key"], "reason": "双向退出边界需要更新。"}
-        self.assertEqual(publish(12, order_management=[cancel])[0], ("cancel_limit_order", 0, combined))
+        self.assertEqual(publish(12, order_management=[cancel])[0], ("cancel_limit_order", 0, {k:v for k,v in combined.items() if k != 'expires_at_precision'}))
 
     def test_combination_waiting_rows_require_both_prices_and_distinguish_stop_changes(self):
         row = ["止盈止损卖出", ROW[1], "盈1600.00元", "损1510.00元", "2.0000克",

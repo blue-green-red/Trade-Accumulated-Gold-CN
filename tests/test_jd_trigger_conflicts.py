@@ -71,7 +71,7 @@ class TriggerConflictTests(unittest.TestCase):
 
     def test_shared_desktop_prompt_contains_the_price_reservation_rule(self):
         from monitor.jd_live_advice import DESKTOP_ORDER_OUTPUT_RULES
-        self.assertIn('组合单两腿均占用价位', DESKTOP_ORDER_OUTPUT_RULES)
+        self.assertIn('组合两腿均占触发价', DESKTOP_ORDER_OUTPUT_RULES)
 
 
 class RejectionRecoveryTests(unittest.TestCase):

@@ -30,7 +30,7 @@ def arm(store):
 
 def record_mutation(conn, request, at):
     bank = request["bank"]
-    claim = {k: request[k] for k in ("id", "action", "plan")}
+    claim = {k: request[k] for k in ("id", "action", "plan", "advice_id", "order_index") if k in request}
     if request.get('batch_id'):
         claim.update({k:request[k] for k in ('batch_id', 'advice_id', 'order_index')})
     write_review(conn, {**claim, "claimed_at": at.isoformat()}, at, MUTATION_PREFIX + bank)
@@ -73,6 +73,12 @@ def reconcile(store, bank, now):
         result = "removed_from_waiting_list"
     verified = {**mutation, "verified_at": seen.isoformat(), "verification_result": result}
     store.set_state(MUTATION_PREFIX + bank, verified)
+    from .jd_execution_journal import request_event, verified_cancellation
+    from .jd_replacement_intents import cancellation_observed
+    with store.conn:
+        request_event(store.conn,verified,seen.isoformat(),bank,kind='verification')
+        cancellation_observed(store.conn,bank,verified)
+        verified_cancellation(store.conn,bank,verified,review_state(store.conn))
     if result == 'removed_from_waiting_list':
         from .jd_desktop_submission import record_cancelled_submission
 

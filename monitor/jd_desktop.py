@@ -172,6 +172,7 @@ def fee_coupon_discount(labels):
 
 
 def parse_product(labels, bank, observed_at, cash=None):
+    from .jd_desktop_trade import parse_recent_trade
     total = value_after(labels, "持仓克重")
     if total is None:
         raise ValueError("Desktop holdings are not visible")
@@ -197,6 +198,7 @@ def parse_product(labels, bank, observed_at, cash=None):
         "frozen_grams": frozen,
         "average_cost_cny": cost,
         "holding_pnl_cny": pnl,
+        "recent_trade": parse_recent_trade(labels,bank,observed_at),
         "cash_cny": cash,
         "cash_source": CASH_SOURCE if cash is not None else "unknown",
         "cash_scope": "bank_gold_electronic_account_not_linked_bank_card" if cash is not None else None,
@@ -917,6 +919,11 @@ def write_review(conn, value, now, key=REVIEW_KEY):
     conn.execute("INSERT INTO state(key,value,updated_at) VALUES(?,?,?) "
                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
                  (key, json.dumps(value), now.isoformat()))
+    from .jd_execution_journal import request_event
+    if key == REVIEW_KEY:
+        request_event(conn,value,now.isoformat())
+    elif key.startswith('jd_desktop_auto_mutation:'):
+        request_event(conn,value,now.isoformat(),key.split(':',1)[1],kind='mutation')
 
 
 def limit_claim_key(bank, plan):

@@ -5,6 +5,7 @@ from typing import Literal,Optional
 from pydantic import BaseModel,Field
 from .trade_costs import number
 from .jd_live_conditions import condition_key, stamp
+from .jd_exit_layers import ExitLayer, active_boundary
 
 EXIT_ROLES = ('risk_limit', 'thesis_invalidation')
 OBSERVATION_ROLES = ('stress_test', 'entry_reference')
@@ -17,9 +18,10 @@ def exit_observation(condition, boundary):
 
 
 def verified_exit_condition(condition, path):
+    boundaries = [path.get('boundary_price_cny'), *(layer['price_cny'] for layer in path.get('layer_boundaries',[]))]
     return (path.get('boundary_role') in EXIT_ROLES and not path.get('checks')
             and (number(path.get('input_grams')) or 0) > 0 and condition.get('quote_side') == 'sell'
-            and exit_observation(condition, number(path.get('boundary_price_cny'))))
+            and any(exit_observation(condition, number(boundary)) for boundary in boundaries))
 
 
 def observed_exit_touch(conn, account, advice, condition, watch, now):
@@ -27,7 +29,7 @@ def observed_exit_touch(conn, account, advice, condition, watch, now):
     from .jd_live_buy_watch import quote_tape, sample
 
     path = advice.get('position_path') or {}
-    boundary = number(path.get('boundary_price_cny'))
+    boundary = number(condition.get('price_cny'))
     if not verified_exit_condition(condition, path):
         return None
     point = sample(account, now)
@@ -67,11 +69,11 @@ def queued_exit_protection(conn, model, event_ids, now):
             continue
         advice = json.loads(latest[2])
         path = advice.get('position_path') or {}
-        boundary = number(path.get('boundary_price_cny'))
+        boundary = active_boundary(path)
         if boundary is None or price > boundary:
             continue
         if not any(verified_exit_condition(c, path)
-                   and condition_key(c) == data.get('condition_key') for c in advice.get('review_conditions', [])):
+                   and price <= c['price_cny'] and condition_key(c) == data.get('condition_key') for c in advice.get('review_conditions', [])):
             continue
         account = next(iter(accounts(conn, now, include_advice=False, selected_bank=bank)), {})
         if account.get('connected') and account.get('revision') == latest[1]:
@@ -83,6 +85,7 @@ class PositionPath(BaseModel):
     target_position_pct:Optional[float]=Field(ge=0,le=100,allow_inf_nan=False,description='路径条件成立后的目标总仓位，非本轮成交量；可至满仓，未知null')
     boundary_scenario_index:Optional[int]=Field(ge=0,le=1,strict=True,description='引用有效且preferred_action=sell的risk_limit或thesis_invalidation的0起索引；仅有压力测试、入场观察或无退出边界填null')
     exit_scope:Literal['tranche','plan']=Field(description='边界终止当前这批仓位或整套建仓；均须成交后刷新重评，非自动续买')
+    exit_layers:list[ExitLayer]=Field(default_factory=list,max_length=4,description='现仓和新增仓采用不同退出价时按existing/new列克重及情景索引；同一退出逻辑填[]')
     continuation:str=Field(min_length=1,max_length=1200,description='写后续上涨/回调的可核验条件、动作、保留仓位与退出范围，有明确时限才写截止。省去本轮理由和算式，完整句收尾。')
 
 
@@ -150,7 +153,13 @@ def validate(value,source,now,require=False):
     levels=protective_levels+([boundary] if boundary is not None else [])
     levels=[n for p in levels if (n:=number(p)) is not None and n>0]
     barrier=max(levels) if levels else None
-    if scenario and protections and boundary not in protective_levels:
+    from .jd_exit_layers import validate as validate_layers
+    layers, layer_checks = validate_layers(value,source,protections)
+    checks.extend(layer_checks)
+    if layers:
+        path['layer_boundaries'] = layers
+        barrier = max([*levels, *(layer['price_cny'] for layer in layers)])
+    if scenario and protections and boundary not in protective_levels and not layers:
         checks.append('建仓边界与可见退出保护不一致，需先说明并确认撤改后的方案')
     # Even an entry above a stop can overlap it on a gap; bank price-only orders have no lower bound.
     path['execution_note']='到边界或任一保护退出后，暂停旧追加方案，先核对成交、撤改旧买单并刷新账户再复评；独立京东委托不保证成交先后。'
@@ -194,13 +203,14 @@ def validate(value,source,now,require=False):
     if boundary is not None and scenario and not scenario.get('checks'):
         # The exit condition belongs to the validated path and uses the shared review watcher.
         conditions=value.get('review_conditions',[])
-        matching=[c for c in conditions if exit_observation(c,boundary)]
-        if not any(c['quote_side']=='sell' for c in matching):
-            if matching:
-                matching[0]['quote_side']='sell'
-            else:
-                conditions.append({'condition':'at_or_below','price_cny':boundary,'quote_side':'sell','order_key':None,
-                    'reason':'建仓边界：暂停旧追加，核对保护成交与旧买单，刷新账户后重评。','checks':[]})
+        for level in sorted({boundary, *(layer['price_cny'] for layer in layers)},reverse=True):
+            matching=[c for c in conditions if exit_observation(c,level)]
+            if not any(c['quote_side']=='sell' for c in matching):
+                if matching:
+                    matching[0]['quote_side']='sell'
+                else:
+                    conditions.append({'condition':'at_or_below','price_cny':level,'quote_side':'sell','order_key':None,
+                        'reason':'建仓边界：暂停旧追加，核对保护成交与旧买单，刷新账户后重评。','checks':[]})
     path['checks']=checks
     warnings.extend('建仓路径：'+c for c in checks)
     if checks and value['action']=='buy':warnings.append('本轮新增买入的建仓路径未通过校验')
@@ -219,7 +229,10 @@ def format_path(value):
     target=path.get('target_position_pct');boundary=path.get('boundary_price_cny')
     scope='整套建仓结束并重评' if path['exit_scope']=='plan' else '当前这批退出，建仓思路仍需重评'
     lines=['建仓路径：'+('目标仓位待确认' if target is None else f'条件成立时目标黄金仓位{target:g}%，非本轮追加指令')]
-    lines.append((f'边界{boundary:g}元/克触达时 · ' if boundary is not None else '退出条件满足时 · ')+scope)
+    if layers := path.get('layer_boundaries'):
+        lines.append('；'.join(('现仓' if layer['scope']=='existing' else '新增仓')+f"{layer['grams']:g}克 · 退出边界{layer['price_cny']:g}元/克" for layer in layers))
+    else:
+        lines.append((f'边界{boundary:g}元/克触达时 · ' if boundary is not None else '退出条件满足时 · ')+scope)
     lines.append(path['continuation']);lines.append(path['execution_note'])
     if path.get('manual_resolution_required'):lines.append('须先人工确认旧买单撤改结果，当前不新增独立买单。')
     c=path.get('coverage') or {}
@@ -237,7 +250,7 @@ def current_state(advice,account,conn=None):
     lifecycle=advice.get('lifecycle_status',advice.get('status'))
     path['state']=lifecycle
     if lifecycle!='current' or path.get('boundary_role') not in EXIT_ROLES:return
-    boundary=number(path.get('boundary_price_cny'));quote=account.get('quote') or {}
+    boundary=active_boundary(path);quote=account.get('quote') or {}
     current=number(quote.get('sell_price_cny'))
     if account.get('status')!='fresh' or quote.get('status')!='fresh' or boundary is None or current is None:return
     input_price=number(advice.get('input_quote_cny'))
@@ -248,7 +261,7 @@ def current_state(advice,account,conn=None):
     if conn is not None:
         from .jd_live_conditions import read_watch,watch_key
         for condition in advice.get('review_conditions',[]):
-            if condition['condition']!='at_or_below' or condition['price_cny']!=boundary or condition.get('order_key'):continue
+            if not verified_exit_condition(condition,path):continue
             watch=read_watch(conn,watch_key(conn,advice['analyst'],account['bank'],condition))
             if watch.get('advice_id')==advice['id'] and watch.get('triggered_at'):
                 triggered=True;path['boundary_triggered_at']=watch['triggered_at']

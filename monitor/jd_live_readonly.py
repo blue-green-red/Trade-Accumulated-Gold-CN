@@ -213,6 +213,9 @@ def record_success(conn,bank,data,at=None):
             conn.execute('BEGIN IMMEDIATE')
         previous=conn.execute('SELECT fetched_at,data_json FROM jd_live_snapshots WHERE bank=?',(bank,)).fetchone()
         observe_tranche(conn,bank,previous,data,at)
+        if data.get('source') == 'desktop':
+            from .jd_execution_journal import snapshot
+            snapshot(conn,bank,data,at)
         conn.execute('INSERT INTO jd_live_snapshots VALUES(?,?,?,?) ON CONFLICT(bank) DO UPDATE SET fetched_at=excluded.fetched_at,revision=excluded.revision,data_json=excluded.data_json',
                      (bank,at,revision,json.dumps(data,ensure_ascii=False)))
         conn.execute("UPDATE jd_live_readonly SET checked_at=?,public_status='fresh' WHERE bank=?",(at,bank))
@@ -449,9 +452,12 @@ def model_input(conn,now=None):
     rows=accounts(conn,now,include_advice=True)
     if not any(r.get('fetched_at') for r in rows):return None
     fields=('bank','name','product_sku','status','fetched_at','revision','total_grams','sellable_grams','frozen_grams',
-            'average_cost_cny','holding_pnl_cny','holding_pnl_basis','cash_cny','cash_balance_cny','cash_scope','cash_source','cash_declared_at','position_pct','account_risk','quote','pending_order_count','pending_orders','recent_trade','sell_fee_rate','coverage','component_times')
+            'source','average_cost_cny','holding_pnl_cny','holding_pnl_basis','cash_cny','cash_balance_cny','cash_scope','cash_source','cash_declared_at','position_pct','account_risk','quote','pending_order_count','pending_orders','recent_trade','sell_fee_rate','coverage','component_times')
     values={r['bank']:{k:r.get(k) for k in fields} for r in rows}
     for row in rows:
+        from .jd_replacement_intents import pending as replacement_intents
+        if intents := replacement_intents(conn,row['bank']):
+            values[row['bank']]['replacement_intents'] = intents
         if row['tracked_tranches']:
             values[row['bank']]['tracked_tranches']=row['tracked_tranches'][:4]
         if 'minimum_buy_grams' in row:
@@ -492,7 +498,7 @@ def model_input(conn,now=None):
                     brief['reason']=reason if len(reason)<=420 else reason[:419]+'…'
                     if value.get('reassessment'):brief['reassessment']=value['reassessment']
                     if value.get('position_path'):
-                        brief['position_path']={k:value['position_path'].get(k) for k in ('target_position_pct','boundary_scenario_index','exit_scope','continuation','boundary_price_cny','input_grams','state')}
+                        brief['position_path']={k:value['position_path'].get(k) for k in ('target_position_pct','boundary_scenario_index','exit_scope','continuation','boundary_price_cny','input_grams','state','exit_layers','layer_boundaries')}
                     if value.get('downside_scenarios'):
                         brief['downside_scenarios']=[{k:s.get(k) for k in ('price_cny','price_role','preferred_action','basis')} for s in value['downside_scenarios']]
                     if value.get('limit_buy_reviews'):
@@ -512,7 +518,7 @@ def model_input(conn,now=None):
                                 **{k:prior.get(k) for k in ('action','grams','price_condition','price_cny','input_position_pct','input_quote_cny','input_state','input_account_risk')},
                                 'reason':str(prior.get('reason') or '')[:420]}
                             break
-                brief['order_management']=[{k:o.get(k) for k in ('order_key','action','replacement','state')} for o in value.get('order_management',[])]
+                brief['order_management']=[{k:o.get(k) for k in ('order_key','action','replacement','next_orders','state')} for o in value.get('order_management',[])]
                 watch_end=(value.get('buy_watch') or {}).get('expires_at')
                 brief['review_conditions']=([review_condition_input(conn,row,value,condition,watch_end)
                     for condition in value.get('review_conditions',[]) if not condition.get('checks')] if counts[name]==1 else [])

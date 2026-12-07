@@ -29,6 +29,7 @@ class OrderManagement(BaseModel):
     order_key:str=Field(min_length=24,max_length=24,pattern='^[0-9a-f]{24}$',description='pending_orders中的订单摘要标识')
     action:Literal['keep','cancel','replace']
     replacement:Optional[ReplacementOrder]=Field(default=None,description='replace时填写需修改的参数；null字段保留原值，方向沿用原单')
+    next_orders:list[SuggestedOrder]=Field(default_factory=list,max_length=2,description='cancel为换单时记录拟换完整方案，仅供撤后新分析重验，不直接提交；纯撤单填[]')
     reason:str=Field(max_length=500)
 
 class BuyReviewZone(BaseModel):
@@ -118,19 +119,17 @@ ACCOUNT_ENTRY_MANUAL = (
     "现价不划算而低位方案成立时，建议提前挂限价单。"
 )
 ACCOUNT_ENTRY_DESKTOP = (
-    "participate账户若日线逻辑成立、基准费后为正、退出明确且整仓损失可控，先比较现买和有承接依据的浅回调。"
-    "浅回调价本身足以入场时，优先给可立即挂出的限价买单，即使现价也值得买。"
-    "仅适合现价时给即时买入建议；若买入取决于企稳或收回关键价位，先给复评条件，信号确认后再给买单。"
+    "participate账户日线逻辑成立、基准费后为正、退出及整仓风险可控即可参与，不必等趋势完全确认。"
+    "浅回调价本身成立时优先限价，即使现价也值得买；仅适合现价则给即时买入。依赖企稳等信号时才给复评条件。"
 )
 ACCOUNT_EXIT_MANUAL = "失效时明确人工减仓、退出或复评。"
 ACCOUNT_EXIT_DESKTOP = "失效价和减仓克重明确时提前挂止损单。同一批克重的止盈、止损均明确时优先用组合单。仍需信号时给复评，已越过触发价时按新价复评。"
 
-_ACCOUNT_STRATEGY_RULES="""1. 核对数据和现仓风险。触发后用最新本行买卖价复评。失守时暂停加仓，优先处理现仓和旧挂单。
-2. 自行推导目标价。日线修复即可成为波段机会。用日K波动和驱动推导基准区间、交易日数与失效条件，观望也写在price_basis。黄金9999目标价可直接视为浙商情景卖价，按同一元/克数值，无需换算。证据支持时可估出采样范围之外的目标。
-3. 核算费后空间。独立推导本行基准卖价，比较继续持有与新增仓在基准、弱反弹和失效退出时的费后结果。现金扣待买单占用，整仓风险计现仓、待单及新增仓的退出损失，考虑跳空。
-4. 决定首笔规模。{entry_rule}可在趋势完全确认前建仓，首笔可以是大仓。按把握和损失预算定克重。balanced均衡比较，wait在证据分歧时偏等待。
-5. 给出动作或复评。弱反弹不回本可降低仓位，单独不能否决入场。观望须指出会改变动作的具体反证或执行缺口，并说明可能错过的空间。按新快照复评。再次加仓须说明上一笔成交后，什么新证据让加仓优于继续持有。
-- 防踏空看浅回调、突破和回踩。止盈比较续持和部分兑现。到价即可兑现且可卖量已核实，给限价卖单。{exit_rule}"""
+_ACCOUNT_STRATEGY_RULES="""1. 核对本轮账户和报价。失守先处理现仓、旧挂单及新增风险；现金扣待买占用，风险合计现仓、待单、新仓及跳空。
+2. 用日K结构、波动和驱动独立推导目标、交易日数与失效，观望也写price_basis。黄金9999目标同值视为浙商情景卖价，允许推演采样外目标；旧高低点是参考。区分波段假设与盘中执行，目标、周期或规模变化说明新依据。
+3. 同一基准、弱反弹、失效情景下，比较不增、较小和较大新增的增量费后得失并选择克重；现仓已参与上涨不能单独否决新增，现仓贡献与新增成本分开。
+4. {entry_rule}首笔可大仓，按机会和整仓损失定规模；balanced均衡比较，wait在证据分歧时偏等待。再次加仓说明成交后新增的优势。
+5. 防踏空比较浅回调、突破和回踩；止盈比较续持、部分与全部兑现。弱反弹不回本可减仓，但不能单独否决入场。观望指出具体反证和错过空间。到价可兑现给限价卖单。{exit_rule}"""
 
 ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_MANUAL, exit_rule=ACCOUNT_EXIT_MANUAL)
 DESKTOP_ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_DESKTOP, exit_rule=ACCOUNT_EXIT_DESKTOP)
@@ -140,14 +139,11 @@ ACCOUNT_OUTPUT_RULES="""- 只给启用账户提供建议。无输入填null，�
 - 低位可提前挂买时用基准目标填写limit_buy_reviews及匹配的suggested_orders。否则给上涨或回调复评条件，超原买价上限按新双边重估。
 - valid_for_minutes通常填null；具体有效期由明确事件决定。达到保护边界或关键假设失效时可当天退出。"""
 
-DESKTOP_ORDER_OUTPUT_RULES = f"""- 自动挂单用 suggested_orders，按京东「1日」填 expires_at。同一批次选择挂单时，主动作填 wait 或 hold。
-- 支持自动提单：{'、'.join(f'{kind}（{label}）' for kind, label in ORDER_LABELS.items())}，均按价格和克重执行。
-- 五类合计每户最多{MAX_PENDING_CONDITIONAL_ORDERS}笔待成交单，组合单和部分成交单各占一笔。名额以已核实明细为准。
-- 京东同户单个触发价只能设置一笔订单，组合单两腿均占用价位；同批新单及已有待单不得共用触发价，冲突时重新规划。
-- 买入用 limit_buy，触发价低于本行买价，与 limit_buy_reviews 中 recommend 的价格、克重、截止一致，填写日线交易周期。
-- limit_sell 高于当前卖价；take_profit 的 price_cny 同样高于当前卖价。stop_loss 的 price_cny 低于当前卖价。三者填 loss_price_cny=null。
-- take_profit_stop_loss 的 price_cny 为止盈价，loss_price_cny 为止损价，须满足止损价＜当前卖价＜止盈价；任一触发只卖同一份 grams，克重只占用一次。所有止损腿引用同价且选卖出的下跌失效或风控情景；卖单合计核对可卖克重，禁止重复占用。
-- 每轮先按最新行情独立确定价位、克重和类型，再逐笔核对旧单；不同则优先撤旧换新，不等原依据失效，一致才 keep。撤单用 order_management 的 action=cancel 和 pending_orders 的确切 order_key，说明新旧方案差异。核实撤单并刷新账户后，重新分析再提新单。即时买卖和 replace 不自动执行。"""
+DESKTOP_ORDER_OUTPUT_RULES = f"""- suggested_orders用于自动挂单，expires_at按京东1日；同批主动作hold或wait。支持{'、'.join(ORDER_LABELS)}，按价格和克重执行。
+- 每户待成交最多{MAX_PENDING_CONDITIONAL_ORDERS}笔，组合/部分成交各占一笔；组合两腿均占触发价，新旧单不得同价或重复占用现金、克重。
+- limit_buy低于本行买价，匹配limit_buy_reviews的recommend价、量、截止及日线周期。limit_sell/take_profit高于卖价，stop_loss低于卖价，三者loss_price_cny=null。
+- take_profit_stop_loss须止损＜卖价＜止盈，loss_price_cny填止损，任一腿只卖同一份grams；止损引用同价且选sell的失效/风控情景。不同仓位退出价用exit_layers分配，未成交新增不算已有保护。
+- 每轮独立重估；有新依据且收益、风险或仓位安排实质改善才撤换，噪声和显示精度差异不换单。cancel引用确切order_key，换单填next_orders；撤成并刷新后重验意图，改价、量或退出范围在change_summary说明新依据。纯撤单next_orders=[]。即时买卖和replace不自动执行。"""
 
 PROMPT="\n" + "\n".join(("真实账户规则（live_readonly_accounts）", ACCOUNT_HORIZON,
                          ACCOUNT_INPUT_RULES, ACCOUNT_STRATEGY_RULES, ACCOUNT_OUTPUT_RULES))
@@ -280,8 +276,13 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         value['validation_version']=1
         duration = value['valid_for_minutes']
         expires_at = (now + timedelta(minutes=duration)).isoformat() if duration is not None else None
-        conn.execute('INSERT OR IGNORE INTO jd_live_advice(bank,analyst,view_id,created_at,expires_at,snapshot_revision,advice_json) VALUES(?,?,?,?,?,?,?)',
+        cursor=conn.execute('INSERT OR IGNORE INTO jd_live_advice(bank,analyst,view_id,created_at,expires_at,snapshot_revision,advice_json) VALUES(?,?,?,?,?,?,?)',
             (bank,analyst,view_id,now.isoformat(),expires_at,source['revision'],json.dumps(value,ensure_ascii=False)))
+        if cursor.rowcount:
+            from .jd_replacement_intents import register, review
+            review(conn,bank,analyst,cursor.lastrowid,value,source,now.isoformat())
+            register(conn,bank,analyst,cursor.lastrowid,value,now.isoformat())
+            conn.execute('UPDATE jd_live_advice SET advice_json=? WHERE id=?',(json.dumps(value,ensure_ascii=False),cursor.lastrowid))
 
 
 def notification_events(conn,analyst,view_id,*,now=None,selected_bank=None,include_recorded=False):

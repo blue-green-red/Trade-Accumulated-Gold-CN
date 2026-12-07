@@ -1,6 +1,7 @@
 """Sanitized conditional-order observations and explicitly qualified advice matching."""
 import hashlib
 import json
+from contextlib import nullcontext
 import re
 from datetime import datetime,timedelta
 
@@ -53,7 +54,7 @@ def parse_list(payload,bank):
 
 
 def record(conn,bank,orders,at):
-    with conn:
+    with (nullcontext() if conn.in_transaction else conn):
         for order in orders:
             previous=conn.execute('SELECT data_json FROM jd_live_orders WHERE bank=? AND order_key=?',(bank,order['order_key'])).fetchone()
             links=dict((json.loads(previous[0]) if previous else {}).get('advice_links',{}))
