@@ -15,7 +15,9 @@ Windows 启动脚本会设置数据源、数据库、模型名单、执行模式
 | 模型 | 本项目的调用方式 | 需要准备 |
 |---|---|---|
 | Codex | 本机 Codex CLI | 运行监控的操作系统用户已完成 CLI 登录，程序能找到可执行文件 |
-| Claude | Anthropic API 或本机 Claude Code | API key，或对应用户已登录的 Claude CLI |
+| Claude（兼容配置） | Anthropic API 或本机 Claude Code | 仅维护既有兼容配置时准备 API key 或 Claude CLI 登录 |
+
+当前私人看板的模型控制和 Windows 启动脚本以 Codex 为运行入口；Claude 说明用于代码保留的兼容配置，不是当前默认流程或 Windows 自动挂撤后端。
 
 ### 安装并登录 Codex CLI
 
@@ -54,6 +56,8 @@ PUSHPLUS_TOKEN=<自己的PushPlus token>
 `GOLD_CODEX_MODEL` 留空时使用 CLI 默认模型；显式填写的模型需当前账号与 CLI 支持。私人看板「分析 → 模型控制」的 Codex 卡片也可选择并保存模型：网页设置保存在当前数据库，优先于启动配置，重启后保留；选择「使用 CLI 默认模型」则不向 CLI 传入 `-m`。可选列表来自运行后端用户的 Codex 模型缓存，列表缺失时仍可保留当前配置或选择默认模型；模型名称本身不赋予访问权限。
 
 模型切换从下一轮完整分析生效，不打断在途分析，不立即触发新分析，不改变已有建议、条件单或模型启停状态。页面分开显示保存的后续模型、本轮模型和最近完成的模型。Linux 与 Windows 使用各自数据库和运行用户的模型列表。
+
+核对某一轮实际使用的模型时，以本轮模型和分析归档 `request.model` 为准；服务启动日志显示的是初始化配置，可能与数据库保存后实际选用的模型不同。
 
 CLI 不在 PATH 时，设置 `GOLD_CODEX_CLI` 或 `GOLD_CLAUDE_CLI` 为可执行文件绝对路径。systemd 的 PATH 与交互终端可能不同。
 

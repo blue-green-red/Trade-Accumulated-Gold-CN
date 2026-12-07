@@ -9,6 +9,7 @@ Linux 和 Windows 使用独立进程、独立登录和独立数据库。先核�
 | 环境 | 默认数据位置 | 日志 |
 |---|---|---|
 | Windows 启动脚本 | `monitor/data/desktop/monitor.db` | 同目录 `monitor.err.log`、`jd-desktop.err.log`、`web.err.log`、`frontend.err.log` 等 |
+| Windows 重启脚本 | 同一桌面数据库，开关与模型选择继续使用已保存值 | `restart-<UTC时间>-monitor*.log`／`.err.log`，按脚本打印前缀定位 |
 | Linux | `GOLD_MONITOR_DB`，默认 `monitor/data/monitor.db` | `journalctl -u gold-monitor`、`-u gold-jd-sync`、`-u gold-web` |
 
 人工启动或临时修复可能使用带日期的日志名，以实际启动参数为准。Python logging 通常写入标准错误，`.err.log` 中的 INFO 不等于程序报错。虚拟环境 Python 在 Windows 可能表现为父子两个进程，不要只按进程数量判断重复服务。
@@ -24,13 +25,18 @@ Linux 和 Windows 使用独立进程、独立登录和独立数据库。先核�
 | 待成交明细未核实 | 是否新鲜、完整、列表数量一致 | 刷新完整列表，再复评；不要根据旧快照重复补单 |
 | Linux 提示登录失效 | 专用京东会话，不是本机浏览器登录 | 按 Linux 临时浏览器流程续期，再核对采集 |
 | AI 一直不启动 | 模型是否在启动名单中、网页开关、CLI 登录、每日预算、资源与输入准备状态 | 先查诊断和模型日志；Windows 确认带 `-EnableAI` |
+| 重启后手动分析仍 `queued` | 是否已有自动分析运行、输入补采是否完成、请求 ID 是否仍是同一条 | 按[手动请求状态](usage.md#手动分析与排队状态)跟踪，不能拿前一轮结果当成该请求结果 |
+| 重启脚本提示未加载安全握手 | 运行中的连接层是否仍是旧版本 | 仅首次升级在空闲时手动重启一次；后续按 [Windows 指南](windows.md#停止与重启)执行，不反复强杀 |
+| 重启脚本超时或有服务提前退出 | 停在运行锁、连接层握手还是新服务就绪；本次 PID／日志 | 先确定哪些后台仍在线，勿重复启动；新服务就绪前不会追加手动分析 |
 | AI 提示连接代理失败 | 模型代理是否错误指向不存在的本机 7890 | 按配置修正代理并重启监控 |
 | 网页有报价却无余额或订单 | 进程数据库是否一致、是否只完成首页采集 | 核对数据路径，手动刷新完整账户 |
-| 有买入候选却无买单 | 是 `needs_review` 还是正式 `suggested_orders` | 按使用说明区分观察与可执行订单 |
+| 有买入候选却无新买单 | 是 `needs_review`、正式新单，还是“保留已有买单” | 已有有效买单且本轮明确保留时不重复挂；其余按使用说明区分观察与执行 |
+| 已有买单却提示“推荐评估缺少同参数限价买单” | 当前报告和分析进程是否仍来自旧校验；现有单是否新鲜完整、本轮是否明确 `keep` | 更新并重启后查看新一轮分析；价格、剩余克重或期限确实不匹配时仍需核实，不为消除告警而重挂一张相同单 |
 | 有正式建议但没挂上 | 启动模式、报告是否晚于启动、校验警告、支付凭据、桌面执行状态、两单名额 | 先看具体阻断原因及最新待成交；旧报告被替换后不补挂 |
 | 两笔建议只出现一笔 | 第一笔是否已核实，第二笔是否被新报告替换或最新校验阻止 | 查看批次状态、第二笔参数和停止原因；完整批次规则见使用说明 |
-| 撤单后没有新单 | 撤销是否核实、后续分析是否完成且给出正式新单 | 撤单换新需按新账户复评，不直接沿用旧替换参数 |
+| 撤单后没有新单 | 是否核实移出待成交、换单意图是否传给后续分析、是否产生有效正式新单 | 对照 `next_orders` 与新一轮结论；意图需要新快照重验，不能直接补提旧参数 |
 | 已输入密码但看板仍待核实 | 京东是否接受、刷新是否完成 | 对照提交回执、返回主页和完整待成交，不仅看密码窗口 |
+| 已提交成功但没返回主页 | `order_submitted`、`returned_home` 和同请求的最新待成交核实 | 返回失败不等于提交失败；先恢复主页和补采，不重复提交，按[弹窗恢复](#条件单弹窗恢复)检查 |
 | 未收到微信 | 手机关注／绑定／接收通知、渠道账号状态、token、订阅、实际发送开关、建议有效性与发送回执 | 按[手机开通步骤](configuration.md#手机微信开通-pushplus)核对，再看发送记录；没有事件与发送失败分别处理 |
 | 端口 18080／5173 被占用 | 是否仍有上次启动的本项目服务或其他软件 | 查 PID 与命令行归属，按平台指南停止，勿批量结束所有 Python／Node |
 | `database is locked` | 重复写进程、长事务、并发备份方式 | 核对进程与日志；复用在线 backup，不删 WAL 强行解锁 |
@@ -43,7 +49,7 @@ Linux 和 Windows 使用独立进程、独立登录和独立数据库。先核�
 下面命令只读指定数据库，输出采集、分析、桌面流程的状态与时间；不会发起分析、采集或下单。最后一个路径按实际数据库调整：
 
 ```bash
-python -c "import sqlite3,json,sys; from pathlib import Path; p=Path(sys.argv[1]).resolve(); c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); keys=('jd_live_sync_status','jd_live_preflight','ai_runtime:codex','jd_desktop_review'); rows=c.execute('SELECT key,value FROM state WHERE key IN (?,?,?,?)',keys); print([(k,{f:v[f] for f in ('status','running','at','started_at','finished_at','advice_id','order_submitted','returned_home') if f in v}) for k,raw in rows for v in [json.loads(raw)]]); c.close()" "monitor/data/desktop/monitor.db"
+python -c "import sqlite3,json,sys; from pathlib import Path; p=Path(sys.argv[1]).resolve(); c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); keys=('jd_live_sync_status','jd_live_preflight','ai_runtime:codex','ai_manual:codex','jd_desktop_review','jd_desktop_auto_orders_control','jd_desktop_execution_runtime'); rows=c.execute('SELECT key,value FROM state WHERE key IN (?,?,?,?,?,?,?)',keys); print([(k,{f:v[f] for f in ('id','status','running','at','requested_at','started_at','finished_at','run_id','view_id','advice_id','order_submitted','returned_home','enabled','generation','mode') if f in v}) for k,raw in rows for v in [json.loads(raw)]]); c.close()" "monitor/data/desktop/monitor.db"
 ```
 
 Linux 日志检查：
@@ -58,6 +64,8 @@ Windows 日志检查：
 ```powershell
 Get-Content monitor/data/desktop/monitor.err.log -Tail 60
 Get-Content monitor/data/desktop/jd-desktop.err.log -Tail 60
+# 如果刚使用重启脚本，换成该次打印的日志文件名，例如：
+Get-Content 'monitor/data/desktop/restart-<实际UTC时间>-monitor.err.log' -Tail 60
 ```
 
 向他人反馈时提供时间、环境、建议编号、状态及脱敏错误即可，不上传 `.env`、支付凭据、Cookie、浏览器配置或整库。
@@ -67,6 +75,8 @@ Get-Content monitor/data/desktop/jd-desktop.err.log -Tail 60
 重复提交会在打开表单前检查，提交前仍保留最终校验。确认页校验失败后只关闭弹窗，不点击确认、不重放订单；关闭图标没有 UIA InvokePattern 时，连接层核对唯一弹窗、标题及右上角关闭图标的位置，再在京东前台窗口内点击关闭入口。关闭后须重新读取页面，确认弹窗消失、条件单页退出并回到积存金主页。
 
 常规采集也会先恢复遗留条件单页。无法安全关闭时，记录首页恢复失败并将账户标为待核实；已读取明细但清理失败的完整刷新显示部分完成，不把它当作全部成功。密码／验证码和未知弹窗不自动处理，不因此清空历史提交或去重记录。
+
+五类条件单读到提交成功后也使用同一套恢复流程。若记录为 `order_submitted=true`、`returned_home=false`，应分开处理委托核实与页面恢复；`confirmation_requested` 状态名本身不能说明失败。可导出的请求、核实及快照证据见[桌面执行证据流水](development.md#桌面执行证据流水)。
 
 ## 备份与压缩传输
 
@@ -103,13 +113,15 @@ python -c "import sqlite3,sys; from pathlib import Path; c=sqlite3.connect(Path(
 1. 停止会访问该库的监控、采集、网页及独立诊断／导出任务，确认进程已退出。
 2. 把当前库和同名 `-wal`、`-shm` 文件作为一组另存保留；不要把旧 WAL 留在新库旁，也不要在运行时删 WAL。
 3. 将已校验恢复副本放到预期路径，设置正确文件权限与运行用户，并确认三个入口均指向该路径。
-4. 首次先关闭自动执行，用采集与看板核对恢复结果，再登录客户端、刷新真实账户，按新分析恢复运行。备份里的旧状态不等于京东当前状态。
+4. 核对恢复副本中的银行、模型和自动挂撤开关；恢复会带回备份当时的保存值，不一定等于恢复前的选择。若需要仅采集验收，由本人明确关闭自动挂撤并核实应用，不以重启为由静默改开关。登录客户端、刷新真实账户后再按新分析运行，备份里的旧状态不等于京东当前状态。
 
 Windows 启动脚本固定数据库路径；仅修改 `.env` 的 `GOLD_MONITOR_DB` 不能改变脚本选择。用于离线复盘时无需替换运行库，直接向工具传 `--db` 指定副本。
 
 ## 升级与回退原则
 
 按平台指南确认空闲、备份、停止、更新依赖并重启。没有新代码时无需重复重启；有本地修改时先检查差异，不强行覆盖。
+
+前端源码／静态资源更新、Python 服务加载新代码和新一轮分析生成是三个独立步骤。只发布前端不会更换运行中分析进程的校验逻辑；历史建议和归档也不会因升级而自动改写。修复后用新一轮分析核对，不能靠清空历史告警来证明修复生效。
 
 数据库结构可能随新版初始化扩展，回退代码不保证旧版能读取新库。保留升级前副本与提交号，隔离核对后再恢复。前端与后端同时变化时先完成后端初始化和兼容验证，再发布新前端。
 

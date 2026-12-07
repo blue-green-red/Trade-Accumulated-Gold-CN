@@ -25,6 +25,7 @@ Windows 自动挂撤条件单与即时买卖预填是两种互斥模式。自动
 |---|---|
 | 配置模型、通知渠道、代理、数据库与费率 | [共用配置](docs/configuration.md) |
 | 本机安装、选择运行模式、添加支付凭据、停止与重启 | [Windows 指南](docs/windows.md) |
+| 重启 Windows 后台并请求分析，理解脚本成功与排队状态 | [重启脚本](docs/windows.md#停止与重启) · [手动分析状态](docs/usage.md#手动分析与排队状态) |
 | 安装 systemd、恢复京东网页登录、更新服务器 | [Linux 指南](docs/linux.md) |
 | 使用看板、触发分析、理解挂单与通知状态 | [共用使用说明](docs/usage.md) |
 | 排查采集、分析、挂单、通知故障；备份和恢复 | [运维与排障](docs/operations.md) |
@@ -56,6 +57,8 @@ npm --prefix frontend ci
 ```
 
 首次默认启动采集、后端和前端，AI 和微信发送未开启，自动挂撤初始关闭；重启时保留前端已保存的挂撤设置。**使用 AI 前须在本机安装并登录 Codex CLI**，见[安装步骤](docs/configuration.md#安装并登录-codex-cli)。按 [共用配置](docs/configuration.md) 填写 `.env`，再按 [Windows 运行模式](docs/windows.md#选择运行模式) 选择启动参数。运行中的服务应先按指南停止，避免重复启动占用端口。
+
+已运行的新版桌面服务可使用 [`scripts/restart_desktop.ps1`](scripts/restart_desktop.ps1)：等待空闲、重启三个 Python 后台并请求一次手动分析，保留自动挂撤开关与模型选择，不重启京东客户端或 Vite。参数、首次升级限制和日志说明集中在 [Windows 重启指南](docs/windows.md#停止与重启)。
 
 ### Linux 服务端
 

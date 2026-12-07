@@ -17,6 +17,9 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 | `monitor/jd_live_sync.py` | 共用采集入口，按 `web/desktop` 选择来源；桌面工作串行处理 |
 | `monitor/jd_live_readonly.py` | 银行启用、账户快照、时效、版本和模型输入 |
 | `monitor/jd_live_advice.py` 及 `jd_live_*` | 建议结构、策略、风险、路径、订单与复评校验 |
+| `monitor/jd_live_entry.py`、`jd_order_terms.py` | 新买单／已保留买单的评估匹配、剩余数量及订单显示精度比较 |
+| `monitor/jd_exit_layers.py` | 不同仓位退出价的数量归属校验，与路径复评共用 |
+| `monitor/jd_replacement_intents.py` | 拟换方案存储、撤后输入衔接及新分析的沿用／改动记录，不提交委托 |
 | `monitor/jd_desktop.py` | Windows 窗口、UI 读取、导航及请求处理 |
 | `monitor/jd_desktop_recovery.py`、`jd_desktop_input.py` | 已知订单弹窗关闭与共用前台控件点击；不提交订单、不处理未知认证窗口 |
 | `monitor/jd_desktop_limit_buy.py` | 五类桌面条件单的共用预填与确认校验 |
@@ -25,12 +28,15 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 | `monitor/jd_desktop_control.py` | 前端自动挂撤开关、连接层运行状态及提交前代际校验 |
 | `monitor/jd_desktop_batch.py` | 同轮两笔新单的串行延续与中止判断 |
 | `monitor/jd_desktop_credentials.py` | 当前 Windows 用户的普通凭据读取 |
+| `monitor/jd_execution_journal.py`、`jd_desktop_trade.py` | 追加操作及订单观察证据，解析主页明确展示的成功交易 |
+| `monitor/desktop_restart.py`、`desktop_lifecycle.py` | Windows 进程归属、空闲暂停握手、就绪检查；复用共用手动分析入口 |
+| `monitor/manual_ai.py` | 网页和重启脚本共用的手动请求校验、去重、认领及完成状态 |
 | `monitor/jd_remote_browser.py`、`jd_readonly_probe.py` | Linux 登录恢复与独立只读诊断 |
 | `monitor/jd_live_notice*.py`、`notification_control.py` | 真实建议通知、两小时提醒和订阅 |
 | `monitor/web.py` | 私人认证、页面 API、公共接口与静态资源 |
 | `frontend/src/` | 私人 Vue 看板 |
 | `frontend/public-app/` | 公众 Vue 页面，独立构建 |
-| `scripts/start_desktop.ps1`、`deploy/` | 平台启动与服务部署 |
+| `scripts/start_desktop.ps1`、`scripts/restart_desktop.ps1`、`deploy/` | 平台启动、重启入口与服务部署，不另写交易策略 |
 
 两个平台共用 SQLite 表、建议结构、费用与资金规则、复评、通知和前端。Windows 不应复制一套交易策略，Linux 不应依赖 Windows UI；订单类型与参数应与 Schema、提示词、连接层同步。
 
@@ -56,6 +62,14 @@ Linux 与 Windows 是同一项目的两种运行方式。新功能应优先扩�
 `query_market_history` 让模型自选起止范围。日 K 请求一次向前取最多约 1000 根候选，再过滤查询范围与未完成当日，默认聚合为最多 36 个区段，可选择最多 80 个；单次返回不超过 8 KiB，每轮总计不超过 32 KiB，必要时合并相邻区段，仍可缩小范围细查。模型初始输入提供查询目录，实际查了什么以该轮工具归档为准。当前成交估算仍使用桌面／账户实时银行买卖价和费率。
 
 修改前先查现有层次，优先替换或精简规则。仅变更调度或状态机时，无需追加 AI 提示。动态校验、资金、订单上限与回执应由程序完成；不能靠提示词保证实际执行成功。
+
+### 保留买单与换单的校验边界
+
+`limit_buy_reviews.recommend` 可匹配本轮新草稿，也可匹配新鲜完整明细中唯一、有效且本轮明确 `keep` 的已有买单。后者按已知剩余数量和 `expires_at_precision` 比较，程序派生 `retained_order_key`；该字段不加入 AI 输出 Schema，也不是新增下单授权。未知部分成交数量、过期、歧义或撤改意图不能被当成有效保留。
+
+买入评估确认归属后再检查新单起购量：已保留的部分成交余量不重新套用新单最低数量，真正新增的委托仍须检查。`buy_sizing` 从既有待买敞口中扣除当前评估自身的那一笔后再合并测算，其他待买占用保留；`signature` 仍只把有效新草稿计作新买入方案，不能因评估通过而生成重复委托。
+
+`next_orders` 和 `exit_layers` 是模型提供的结构；`replacement_review`、`retained_order_key`、`layer_boundaries` 是校验或存储阶段产生的关联信息。完整业务行为见[共用条件单规则](usage.md#自动条件单规则)，不在 Windows 和 Linux 各维护一套匹配或资金逻辑。
 
 ## 前端构建与发布
 
@@ -97,6 +111,17 @@ python tests/run_open_market.py
 ```
 
 该入口为普通执行 fixture 模拟开市，专门的时段边界用例仍测试真实规则。桌面自动订单回归使用临时数据库和模拟 UI 提交，不把真实挂单作为单元测试；验证凭据时不要输出密码。
+
+针对保留买单、换单意图、分层退出、返回主页及重启握手，可单独运行以下离线回归；在仓库根目录执行，Windows 解释器替换为 `.\.venv\Scripts\python.exe`：
+
+```bash
+python -m unittest discover -s tests -p test_live_retained_buy.py
+python -m unittest discover -s tests -p test_live_order_improvements.py
+python -m unittest discover -s tests -p test_jd_desktop_return.py
+python -m unittest discover -s tests -p test_desktop_restart.py
+```
+
+重启测试替换实际进程操作；Windows PowerShell 互操作用例也用桩函数代替停止进程。运行重启脚本本身不属于测试，`-Plan` 才是只读预检。前端已有买单的展示优先级由 `frontend/tests/retained-buy.test.js` 覆盖。
 
 `python -m monitor --once` 或 `--once --ai-now` 属于运行命令，可能联网、调用模型并写运行状态，不是离线单元测试。`--dry-run` 仅控制通知。`monitor.benchmark_ai` 和带 `--run` 的研究审计可能调用真实模型、消耗额度，执行前先查看对应模块说明，不能当作免费验证。
 
