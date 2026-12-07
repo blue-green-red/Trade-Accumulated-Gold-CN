@@ -339,6 +339,8 @@ def run(once=False):
     intervals={'quote':max(60,float(os.environ.get('GOLD_JD_LIVE_QUOTE_SECONDS','60'))),
                'core':interval,'orders':interval,'history':max(interval,float(os.environ.get('GOLD_JD_LIVE_HISTORY_SECONDS','1800')))}
     if source == 'desktop':
+        from .desktop_lifecycle import register as register_lifecycle
+        register_lifecycle(store)
         from .jd_desktop import DesktopReader, UI_READ_ERRORS, process_review, review_state, retry_ui, sync_desktop
         from .jd_desktop_auto_orders import MUTATION_PREFIX, poll as poll_auto
         from .jd_desktop_prefill import poll as poll_prefill
@@ -360,6 +362,11 @@ def run(once=False):
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     try:
         while not stopping:
+            if source == 'desktop' and not once:
+                from .desktop_lifecycle import paused
+                if paused(store):
+                    time.sleep(1)
+                    continue
             if source == 'desktop' and not once:
                 auto_orders, prefill, changed = sync_execution(store, settings, auto_orders, prefill)
                 refresh_after_order |= changed
