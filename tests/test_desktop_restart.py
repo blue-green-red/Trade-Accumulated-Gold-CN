@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -45,6 +46,23 @@ class DesktopRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'唯一根进程'):
             restart.owned_processes(processes()+[{**processes()[0],'pid':77}],PYTHON)
         with self.assertRaises(ValueError): restart.owned_processes(processes()[:-2],PYTHON)
+
+    @unittest.skipUnless(os.name=='nt','Windows PowerShell interoperability')
+    def test_powershell_decodes_multiple_identities_before_stopping_children(self):
+        # Stub OS operations inside PowerShell; exercise real stdin/ConvertFrom-Json,
+        # identity comparisons and ordering without stopping any Windows process.
+        native = restart.powershell
+        results = []
+        prefix = "$script:stopped=@();function Get-CimInstance {param($ClassName,$Filter)" \
+            "$wanted=[int]($Filter -replace 'ProcessId=','');foreach($row in $expected){if($row.pid -eq $wanted){" \
+            "return [pscustomobject]@{CreationDate=[datetime]::new([long]$row.birth,[DateTimeKind]::Utc);CommandLine=$row.command}}}};" \
+            "function Stop-Process {param($Id,[switch]$Force)$script:stopped+=([int]$Id)};"
+        def fake_operations(code,payload):
+            results.append(native(prefix+code+';ConvertTo-Json -InputObject @($script:stopped) -Compress',payload))
+        with patch.object(restart,'powershell',side_effect=fake_operations):
+            restart.stop_owned(processes())
+        self.assertEqual(results[0][:3],[11,13,15])
+        self.assertEqual(set(results[0]),{10,11,12,13,14,15})
 
     def test_plan_preserves_both_switch_states_and_notification_mode(self):
         for enabled in (True,False):

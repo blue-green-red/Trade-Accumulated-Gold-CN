@@ -97,7 +97,7 @@ def stop_owned(processes):
     # Validate every identity before stopping any process; PID reuse must abort.
     # Input is JSON data on stdin, never interpolated command lines.
     ordered = sorted(processes,key=lambda p:p['parent'] in {x['pid'] for x in processes},reverse=True)
-    powershell("$expected=@([Console]::In.ReadToEnd()|ConvertFrom-Json);"
+    powershell("$expected=[Console]::In.ReadToEnd()|ConvertFrom-Json;"
         "foreach($e in $expected){$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$e.pid);"
         "if(!$p -or $p.CreationDate.ToUniversalTime().Ticks.ToString() -ne $e.birth -or $p.CommandLine -cne $e.command){throw 'Process identity changed; no processes stopped.'}};"
         "foreach($e in $expected){$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$e.pid);"
