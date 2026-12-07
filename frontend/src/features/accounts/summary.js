@@ -1,3 +1,5 @@
+import { pendingSnapshot, pendingLabel } from "./presentation.js";
+
 export function accountTotals(rows = []) {
   const sum = (key) =>
     rows.length &&
@@ -11,12 +13,18 @@ export function accountTotals(rows = []) {
         : a.holding_pnl_basis || "estimated_gross",
     ),
   );
+  const pending = rows.map((a) => pendingSnapshot(a));
+  const verified = pending.length > 0 && pending.every((p) => p.count != null);
+  const known = pending.length > 0 && pending.every((p) => p.last != null);
+  const count = verified ? pending.reduce((n, p) => n + p.count, 0) : null;
+  const last = known ? pending.reduce((n, p) => n + p.last, 0) : null;
   return {
     grams: sum("total_grams"),
     sellable: sum("sellable_grams"),
     cash: sum("cash_cny"),
     pnl: bases.size <= 1 ? sum("holding_pnl_cny") : null,
-    pending: sum("pending_order_count"),
+    pending: count,
+    pendingLabel: pendingLabel({ count, last }),
     pnlLabel:
       bases.size > 1
         ? "盈亏口径不同，分账户查看"

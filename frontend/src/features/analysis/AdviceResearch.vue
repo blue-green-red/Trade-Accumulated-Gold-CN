@@ -3,7 +3,13 @@ import LiveRiskSummary from "../../components/LiveRiskSummary.vue";
 import DownsideReview from "../../components/DownsideReview.vue";
 import PositionPath from "../../components/PositionPath.vue";
 import ParticipationReview from "../../components/ParticipationReview.vue";
-import { num, signed, quantity } from "../../format.js";
+import {
+  num,
+  signed,
+  quantity,
+  fmtTs,
+  priceConditions as symbol,
+} from "../../format.js";
 defineProps({ advice: Object, partState: String, quoteFresh: Boolean });
 const thesisStates = {
   new: "首次判断",

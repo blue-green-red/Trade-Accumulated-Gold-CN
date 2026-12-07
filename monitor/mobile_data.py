@@ -11,22 +11,30 @@ from .model_visibility import hidden_models
 
 LIVE_FIELDS = ('bank','name','status','connected','fetched_at','checked_at','message','official_url',
                'total_grams','sellable_grams','frozen_grams','cash_cny','cash_source','cash_declared_at',
-               'average_cost_cny','holding_pnl_cny','holding_pnl_basis','quote','display_price','source','sell_fee_rate','pending_order_count',
+               'average_cost_cny','average_cost_label','holding_pnl_cny','holding_pnl_basis','quote','display_price','source','sell_fee_rate','pending_order_count','cash_observation',
                'risk_profile','position_pct','account_risk','protection_state','component_times','coverage','order_submission_enabled')
 PORTFOLIO_FIELDS = ('key','model','analyst','name','start_mode','started','started_at','budget','value','return',
                     'cash','grams','position_pct','paused','realized_pnl','unrealized_pnl','pnl_breakdown')
 
 
+def live_fields(account):
+    result={k:account.get(k) for k in LIVE_FIELDS}
+    pending=account.get('pending_orders') or {}
+    result['pending_order_summary']={k:pending.get(k) for k in ('status','complete','freshness_reason')}
+    result['pending_order_summary']['observed_at']=(account.get('component_times') or {}).get('pending_orders')
+    return result
+
+
 def live_summary(account):
     now=datetime.now(timezone.utc)
-    result={k:account.get(k) for k in LIVE_FIELDS}
+    result=live_fields(account)
     result['advice_summary']=[]
     for advice in account.get('advice',[]):
         pending=sum(1 for p in advice.get('suggested_orders',[]) if not p.get('checks')
                     and stamp(p.get('expires_at')) and stamp(p['expires_at'])>now
                     and (p.get('execution_progress') or {}).get('status','not_observed')=='not_observed')
         result['advice_summary'].append({**{k:advice.get(k) for k in ('id','analyst','created_at','expires_at','status','action_status','action')},
-                                        'summary':(advice.get('reason') or '')[:160],
+                                        'summary':advice.get('reason') or '',
                                         'cancel_order_count':sum(p.get('action') in ('cancel','replace') for p in advice.get('order_management',[])),
                                         'suggested_order_count':pending if advice.get('action_status',advice.get('status'))=='current' else 0})
     return result
@@ -126,7 +134,7 @@ def scoped_data(conn,settings,result,page,view,snap,quote,valuation,price):
             if not rows:
                 result.update(account_view='live',bank_view=section,live_account=None)
                 return True
-            account=rows[0];value={k:account.get(k) for k in LIVE_FIELDS}
+            account=rows[0];value=live_fields(account)
             if section=='holdings':
                 value.update({k:account.get(k) for k in ('cash_balance_cny','cash_scope','holding_details','tracked_tranches')})
             elif section=='advice':

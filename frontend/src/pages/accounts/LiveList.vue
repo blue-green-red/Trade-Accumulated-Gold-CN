@@ -5,6 +5,11 @@ import LiveSync from "../../components/LiveSync.vue";
 import StatusBadge from "../../shared/ui/StatusBadge.vue";
 import { openBank } from "../../composables/dashboard.js";
 import { automationState } from "../../features/execution/presentation.js";
+import {
+  cashNote,
+  pendingSnapshot,
+  pendingLabel,
+} from "../../features/accounts/presentation.js";
 import { money, quantity, fmtTs, actions, pastDeadline } from "../../format.js";
 const props = defineProps({ data: Object });
 const emit = defineEmits(["ready"]);
@@ -82,13 +87,10 @@ const state = computed(() => automationState(control.value));
           </div>
           <div>
             <span>京东已挂条件单</span
-            ><strong>{{
-              a.pending_order_count == null
-                ? "待核实"
-                : a.pending_order_count + " 笔"
-            }}</strong>
+            ><strong>{{ pendingLabel(pendingSnapshot(a)) }}</strong>
           </div>
         </div>
+        <p v-if="a.cash_cny == null" class="sub">{{ cashNote(a) }}</p>
         <div
           v-for="v in a.advice_summary || []"
           :key="v.id"

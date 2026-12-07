@@ -314,6 +314,9 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
         declaration=declarations.get(bank)
         row.update(cash_source=snap.get('cash_source','unknown'),cash_declared_at=None,position_pct=None)
         if row['cash_source'] == 'jd_desktop_gold_account' and (not fresh or desktop_cash_stale(row, now)):
+            # Presentation only: model_input deliberately excludes this historical balance.
+            row['cash_observation']={'status':'stale','amount_cny':row.get('cash_cny'),
+                                     'observed_at':(row.get('component_times') or {}).get('cash_balance')}
             row.update(cash_cny=None, cash_source='unknown')
         api_cash=row['cash_source'] in ELECTRONIC_ACCOUNT_SOURCES and row.get('cash_cny') is not None
         if declaration and not api_cash:
@@ -324,6 +327,9 @@ def accounts(conn,now=None,include_advice=True,selected_bank=None):
             if valid and row.get('total_grams',0)>0:row['position_pct']=100
             if valid:row['message']='现金0为用户确认当前满仓的声明；完整委托明细仍未知。'
         if api_cash:row['message']='已读取该银行黄金电子账户余额；不含绑定银行卡余额。'
+        if row.get('cash_cny') is not None:
+            row['cash_observation']={'status':'fresh','amount_cny':row['cash_cny'],
+                                     'observed_at':row.get('cash_declared_at') or (row.get('component_times') or {}).get('cash_balance')}
         from .jd_live_risk import account_risk,protection_state
         row['protection_state']=protection_state(row)
         row['position_pct'],row['account_risk']=account_risk(row,row['risk_profile'])

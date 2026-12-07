@@ -2,6 +2,7 @@
 import LiveRiskSummary from "../../components/LiveRiskSummary.vue";
 import { num, money, quantity, fmtTs } from "../../format.js";
 import { clock } from "../../clock.js";
+import { cashNote } from "./presentation.js";
 defineProps({ a: Object });
 const quoteCurrent = (a) =>
   a.connected &&
@@ -9,25 +10,25 @@ const quoteCurrent = (a) =>
   a.quote?.quoted_at &&
   clock.value - new Date(a.quote.quoted_at).getTime() >= -30000 &&
   clock.value - new Date(a.quote.quoted_at).getTime() <= 180000;
-const cashSource = (a) =>
-  ({
-    jd_desktop_gold_account: "京东金融桌面版 · 买金专户",
-    jd_electronic_account_api: "银行黄金电子户 · 不含绑定银行卡",
-    user_declared_full_position: "用户声明",
-    user_declaration_invalidated: "账户变化 · 原声明失效",
-  })[a.cash_source] || "未核实";
 </script>
 <template>
   <div class="live-gold-label">黄金持仓</div>
   <div class="live-gold-value">{{ quantity(a.total_grams) }}</div>
   <div class="live-holding-meta">
     <span>可卖 {{ quantity(a.sellable_grams) }}</span
-    ><span>冻结 {{ quantity(a.frozen_grams) }}</span>
+    ><span
+      >冻结
+      {{
+        a.frozen_grams == null ? "页面未提供" : quantity(a.frozen_grams)
+      }}</span
+    >
   </div>
   <div class="live-holding-meta">
-    成本均价
+    {{ a.average_cost_label || "成本均价" }}
     {{
-      a.average_cost_cny == null ? "未知" : num(a.average_cost_cny) + " 元/克"
+      a.average_cost_cny == null
+        ? "页面未提供"
+        : num(a.average_cost_cny) + " 元/克"
     }}
   </div>
   <details v-if="a.tracked_tranches?.length" class="live-quote">
@@ -61,9 +62,9 @@ const cashSource = (a) =>
         }}
       </div>
       <div class="live-metric-value">
-        {{ a.cash_cny == null ? "未知" : money(a.cash_cny) }}
+        {{ a.cash_cny == null ? "待核实" : money(a.cash_cny) }}
       </div>
-      <div class="live-metric-note">{{ cashSource(a) }}</div>
+      <div class="live-metric-note">{{ cashNote(a) }}</div>
     </div>
     <div class="live-metric">
       <div class="live-metric-label">
@@ -82,7 +83,11 @@ const cashSource = (a) =>
         {{ money(a.holding_pnl_cny, true) }}
       </div>
       <div v-if="a.source === 'desktop'" class="live-metric-note">
-        京东金融桌面版显示值
+        {{
+          a.holding_pnl_cny == null
+            ? "页面收益未读取到，不代表零收益"
+            : "京东金融桌面版显示值"
+        }}
       </div>
       <div v-else class="live-metric-note">
         未扣卖费 ·
@@ -125,6 +130,9 @@ const cashSource = (a) =>
   </div>
   <details class="quiet-details">
     <summary>账户估值与风险预算</summary>
+    <p v-if="a.cash_cny == null" class="sub">
+      电子户余额待核实，当前仓位比例、账户净值与风险预算暂不计算；黄金克重和报价单独更新。
+    </p>
     <LiveRiskSummary
       :risk="a.account_risk"
       :profile="a.risk_profile"

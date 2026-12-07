@@ -101,8 +101,7 @@ const quote = computed(() => quoteAccount.value?.quote);
       <Card title="当前持仓" class="focus-card"
         ><div class="focus-value">{{ quantity(totals.grams) }}</div>
         <div class="sub">
-          可卖 {{ quantity(totals.sellable) }} · 已挂
-          {{ totals.pending == null ? "待核实" : totals.pending + " 笔" }}
+          可卖 {{ quantity(totals.sellable) }} · {{ totals.pendingLabel }}
         </div></Card
       >
       <Card title="最新 AI 结论" class="focus-card"
@@ -149,9 +148,7 @@ const quote = computed(() => quoteAccount.value?.quote);
           {{
             executions.length
               ? executionHeading(executions[0][1])
-              : totals.pending == null
-                ? "订单状态待核实"
-                : "已挂 " + totals.pending + " 笔条件单"
+              : totals.pendingLabel
           }}
         </div>
         <div class="sub">

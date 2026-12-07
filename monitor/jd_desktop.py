@@ -139,9 +139,12 @@ def value_after(labels, label, *, nonnegative=True):
     if labels.count(label) != 1:
         return None
     index = labels.index(label) + 1
-    if index >= len(labels) or not DECIMAL.fullmatch(labels[index]):
+    if index >= len(labels):
         return None
-    return number(labels[index].replace(",", ""), nonnegative)
+    text = labels[index] if nonnegative else labels[index].removeprefix("+")
+    if not DECIMAL.fullmatch(text):
+        return None
+    return number(text.replace(",", ""), nonnegative)
 
 
 def parse_cash_panel(labels, bank):
@@ -176,7 +179,9 @@ def parse_product(labels, bank, observed_at, cash=None):
     total = value_after(labels, "持仓克重")
     if total is None:
         raise ValueError("Desktop holdings are not visible")
-    cost = value_after(labels, "成本均价(元/克)")
+    cost_labels = [label for label in ("成本均价(元/克)", "整仓均价(元/克)", "持仓均价(元/克)") if label in labels]
+    cost_label = cost_labels[0] if len(cost_labels) == 1 else None
+    cost = value_after(labels, cost_label) if cost_label else None
     pnl = value_after(labels, "持仓收益(元)", nonnegative=False)
     price = value_after(labels, DISPLAY_PRICE[bank] + "(元/克)")
     sellable = value_after(labels, "可卖克重")
@@ -197,6 +202,7 @@ def parse_product(labels, bank, observed_at, cash=None):
         "sellable_grams": sellable,
         "frozen_grams": frozen,
         "average_cost_cny": cost,
+        "average_cost_label": cost_label.removesuffix("(元/克)") if cost_label else None,
         "holding_pnl_cny": pnl,
         "recent_trade": parse_recent_trade(labels,bank,observed_at),
         "cash_cny": cash,

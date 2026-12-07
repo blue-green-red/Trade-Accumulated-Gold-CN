@@ -1,14 +1,10 @@
 <script setup>
 import { computed } from "vue";
 import OrderSummary from "./OrderSummary.vue";
+import { pendingSnapshot } from "../accounts/presentation.js";
 const props = defineProps({ account: Object });
 const pending = computed(() => props.account.pending_orders);
-const fresh = computed(
-  () =>
-    props.account.connected &&
-    pending.value?.status === "fresh" &&
-    pending.value?.complete === true,
-);
+const fresh = computed(() => pendingSnapshot(props.account).count != null);
 </script>
 <template>
   <section class="pending-orders" aria-label="京东已挂条件单">

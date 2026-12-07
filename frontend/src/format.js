@@ -4,6 +4,12 @@ export const participationNames = {
   balanced: "均衡比较参与与等待",
   participate: "证据分歧时偏向有限参与",
 };
+export const priceConditions = {
+  at_or_above: "≥",
+  at_or_below: "≤",
+  reference: "参考价",
+  none: "未设价格条件",
+};
 const bj = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Hong_Kong",
   month: "2-digit",

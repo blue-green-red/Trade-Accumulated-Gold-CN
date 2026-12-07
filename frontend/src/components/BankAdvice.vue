@@ -10,6 +10,7 @@ import {
   signed,
   fmtTs,
   pastDeadline,
+  priceConditions as symbol,
 } from "../format";
 const props = defineProps({
   account: Object,
@@ -77,12 +78,6 @@ const stateLabel = computed(() =>
     ? "部分建议需核对"
     : states[state.value] || "状态待核对",
 );
-const symbol = {
-  at_or_above: "≥",
-  at_or_below: "≤",
-  reference: "参考价",
-  none: "未设价格条件",
-};
 const original = (item) =>
   item.input_order ||
   (props.account.pending_orders?.records || []).find(

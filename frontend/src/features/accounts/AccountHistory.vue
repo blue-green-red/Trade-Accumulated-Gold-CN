@@ -1,4 +1,5 @@
 <script setup>
+import { computed } from "vue";
 import {
   num,
   quantity,
@@ -9,7 +10,9 @@ import {
 } from "../../format.js";
 import { clock } from "../../clock.js";
 import { orderStates } from "../execution/presentation.js";
-defineProps({ a: Object, section: String });
+import { recentTrade } from "./presentation.js";
+const props = defineProps({ a: Object, section: String });
+const trade = computed(() => recentTrade(props.a.recent_trade));
 </script>
 <template>
   <div
@@ -143,11 +146,10 @@ defineProps({ a: Object, section: String });
         {{ a[kind] ? "接口本页未返回记录" : "刷新账户后重试" }}
       </div>
     </details>
-    <div v-if="a.recent_trade" class="live-history-note">
-      最近一笔 · {{ fmtTs(a.recent_trade.transactionTime) }} ·
-      {{ a.recent_trade.trade_label || "类型待核对" }} ·
-      {{ quantity(a.recent_trade.orderGram) }} ·
-      {{ money(a.recent_trade.orderAmount) }}
+    <div v-if="trade" class="live-history-note">
+      最近一笔 · {{ fmtTs(trade.at) }} · {{ trade.label }} ·
+      {{ quantity(trade.grams) }} ·
+      {{ money(trade.amount) }}
     </div>
   </div>
 </template>
