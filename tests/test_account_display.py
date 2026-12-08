@@ -68,5 +68,30 @@ class AccountDisplayTests(unittest.TestCase):
         self.assertEqual(result['pending_order_summary']['observed_at'],fixtures.NOW.isoformat())
         self.assertNotIn('pending_orders',result)
 
+    def test_complete_pending_list_has_no_time_expiry_but_collection_failures_still_matter(self):
+        f=fixtures.LiveProposalTests();f.setUp();self.addCleanup(f.tearDown)
+        for minutes in (16,60,30*24*60):
+            observed=(fixtures.NOW-timedelta(minutes=minutes)).isoformat()
+            f.data['component_times']['pending_orders']=observed
+            f.snapshot()
+            account=accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]
+            part=account['pending_orders']
+            self.assertEqual(part['status'],'fresh')
+            self.assertTrue(part['complete'])
+            self.assertIsNone(part['freshness_reason'])
+            self.assertEqual(live_fields(account)['pending_order_summary']['observed_at'],observed)
+            sent=model_input(f.s.conn,fixtures.NOW)['accounts']['zheshang']['pending_orders']
+            self.assertEqual(sent['status'],'fresh')
+            self.assertTrue(sent['complete'])
+        f.data['coverage']['pending_orders']='unavailable:ReadError';f.snapshot()
+        part=accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]['pending_orders']
+        self.assertFalse(part['complete'])
+        self.assertEqual(part['freshness_reason'],'refresh_failed')
+        f.data['coverage']['pending_orders']='available'
+        f.data['pending_orders']['complete']=False;f.snapshot()
+        part=accounts(f.s.conn,fixtures.NOW,selected_bank='zheshang')[0]['pending_orders']
+        self.assertFalse(part['complete'])
+        self.assertEqual(part['freshness_reason'],'incomplete')
+
 
 if __name__=='__main__':unittest.main()

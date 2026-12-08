@@ -34,21 +34,22 @@ test("pending counts distinguish verified zero, stale records and unknown data",
     accountTotals([account, { connected: true }]).pendingLabel,
     "订单数量待核实",
   );
-  assert.equal(pendingSnapshot(account, now + 900001).count, null);
+  clock.value = now + 30 * 86400000;
+  assert.equal(pendingSnapshot(account).count, 0);
+  assert.equal(accountTotals([account]).pendingLabel, "已挂 0 笔");
   assert.equal(
-    pendingSnapshot({ ...account, connected: false }, now).count,
+    pendingSnapshot(account).observedAt,
+    account.component_times.pending_orders,
+  );
+  assert.equal(pendingSnapshot({ ...account, connected: false }).count, null);
+  assert.equal(
+    pendingSnapshot({
+      ...account,
+      pending_order_summary: { status: "fresh", complete: false },
+    }).count,
     null,
   );
-  assert.equal(
-    pendingSnapshot(
-      {
-        ...account,
-        pending_order_summary: { status: "fresh", complete: false },
-      },
-      now,
-    ).count,
-    null,
-  );
+  clock.value = now;
 });
 
 test("historical balances remain labeled and desktop and web trades keep zero values", () => {

@@ -1,16 +1,10 @@
-import { clock } from "../../clock.js";
 import { actions, fmtTs, money } from "../../format.js";
 
-export function pendingSnapshot(account, now = clock.value) {
+export function pendingSnapshot(account) {
   const part = account.pending_order_summary || account.pending_orders || {};
   const at = part.observed_at || account.component_times?.pending_orders;
-  const age = now - Date.parse(at);
   const verified =
-    account.connected &&
-    part.status === "fresh" &&
-    part.complete === true &&
-    age >= 0 &&
-    age <= 900000;
+    account.connected && part.status === "fresh" && part.complete === true;
   const last = Number.isFinite(account.pending_order_count)
     ? account.pending_order_count
     : null;
