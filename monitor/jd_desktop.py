@@ -938,7 +938,7 @@ def limit_claim_key(bank, plan):
     return LIMIT_CLAIM_PREFIX + bank + suffix
 
 
-def limit_confirmed(conn, bank, plan, *, advice_id=None, now=None):
+def limit_confirmed(conn, bank, plan, *, advice_id=None, now=None, automatic=False):
     claim = conn.execute("SELECT value,updated_at FROM state WHERE key=?", (limit_claim_key(bank, plan),)).fetchone()
     value = json.loads(claim[0]) if claim else {}
     previous = value.get('plan', {})
@@ -948,7 +948,8 @@ def limit_confirmed(conn, bank, plan, *, advice_id=None, now=None):
         return False
     from .jd_desktop_submission import released_for_new_advice
 
-    return not released_for_new_advice(conn, bank, value, claim[1], advice_id, now or datetime.now(timezone.utc))
+    return not released_for_new_advice(conn, bank, value, claim[1], advice_id, now or datetime.now(timezone.utc),
+                                       automatic=automatic)
 
 
 def request_review(conn, bank, action, *, advice_id=None, order_index=None, draft_id=None):
@@ -1082,7 +1083,7 @@ def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
                 if plan != latest or review_state(conn).get("id") != value["id"]:
                     raise LimitBuyError("京东草稿参数已更新，请重新预填。")
                 key = limit_claim_key(value["bank"], plan)
-                if limit_confirmed(conn, value["bank"], plan, advice_id=value['advice_id'], now=at):
+                if limit_confirmed(conn, value["bank"], plan, advice_id=value['advice_id'], now=at, automatic=automatic):
                     raise LimitBuyError("已发送过预约确认，请先查看京东待成交记录。")
                 write_review(conn, {"plan": plan, "request_id": value["id"]}, at, key)
                 if automatic:
@@ -1096,7 +1097,8 @@ def process_review(conn, reader, *, auto_limit_orders=False, armed_at=None):
                                 kind=kind, automatic=automatic)
             if plan != value["plan"]:
                 raise LimitBuyError("京东草稿参数已变化，请重新预填。")
-            if confirming and limit_confirmed(conn, value['bank'], plan, advice_id=value['advice_id'], now=now):
+            if confirming and limit_confirmed(conn, value['bank'], plan, advice_id=value['advice_id'], now=now,
+                                              automatic=automatic):
                 raise LimitBuyError('已发送过预约确认，请先查看京东待成交记录。')
             if confirming:
                 if automatic:

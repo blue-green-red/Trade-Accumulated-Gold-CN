@@ -58,7 +58,9 @@ class MonitorOrdersTests(unittest.TestCase):
                        'grams': 1, 'price_cny': 750}]} }
         value = {'action': 'hold', 'order_management': [], 'suggested_orders': [proposal]}
         self.assertEqual(validate_proposals(value, source, now), [])
-        value['suggested_orders'].append({**proposal, 'kind': 'take_profit', 'grams': 1, 'loss_price_cny': None})
+        # A shared trigger would invalidate the combo before it can reserve the second slot.
+        value['suggested_orders'].append({**proposal, 'kind': 'take_profit', 'price_cny': 805,
+                                          'grams': 1, 'loss_price_cny': None})
         checks = validate_proposals(value, source, now)
         self.assertTrue(any('合计超过本户持仓' in check for check in checks))
         self.assertTrue(any('上限为2笔' in check for check in checks))

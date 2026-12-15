@@ -150,7 +150,7 @@ def select_plan(conn, bank, advice_id, raw, now):
         except ValueError:
             reason = "plan_unverified"
             continue
-        if limit_confirmed(conn, bank, plan, advice_id=advice_id, now=now):
+        if limit_confirmed(conn, bank, plan, advice_id=advice_id, now=now, automatic=True):
             reason = "order_already_sent"
             continue
         if payment_pin(bank) is None:

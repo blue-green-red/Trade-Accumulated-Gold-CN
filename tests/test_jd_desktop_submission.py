@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from monitor import jd_desktop as desktop
 from monitor import jd_desktop_auto_orders as auto
 from monitor import jd_desktop_submission as submission
+from monitor import jd_execution_journal as journal
 from monitor.jd_desktop_limit_buy import one_day_deadline
 from monitor.jd_live_readonly import ensure_schema, set_enabled_banks
 from monitor.store import Store
@@ -60,6 +61,88 @@ class SubmissionRecoveryTests(unittest.TestCase):
 
     def blocked(self, advice):
         return desktop.limit_confirmed(self.conn, BANK, self.plan, advice_id=advice, now=self.now)
+
+    def observed_submission(self, kind='take_profit_stop_loss', *, result='observed_in_waiting_list',
+                            input_records=None, input_complete=True):
+        old = self.setup_claim(kind)
+        claimed = self.now - timedelta(minutes=40)
+        verified = claimed + timedelta(seconds=30)
+        observed = self.now - timedelta(minutes=4)
+        self.claim['request_id'] = uuid4().hex
+        if kind == 'limit_buy':
+            self.plan['stop'] = 780.0  # Internal risk parameter is omitted from the journal.
+        event = {'id': self.claim['request_id'], 'advice_id': old, 'action': 'execute_' + kind,
+                 'plan': self.plan, 'claimed_at': claimed.isoformat(), 'verified_at': verified.isoformat(),
+                 'verification_result': result}
+        with self.conn:
+            desktop.write_review(self.conn, self.claim, claimed, desktop.limit_claim_key(BANK, self.plan))
+            journal.request_event(self.conn, event, verified.isoformat(), BANK, kind='verification')
+            journal.append(self.conn, BANK, 'pending_snapshot',
+                           {'complete': input_complete, 'records': input_records or [], 'at': observed.isoformat()},
+                           observed.isoformat())
+        self.store.set_state(auto.MUTATION_PREFIX + BANK, {'id': 'another-order'})
+        self.account.update(source='desktop', component_times={'pending_orders': observed.isoformat()})
+        self.raw['input_data_status']['orders_at'] = observed.isoformat()
+        return self.advice(self.raw, self.now - timedelta(seconds=10))
+
+    def automatic_blocked(self, advice):
+        return desktop.limit_confirmed(self.conn, BANK, self.plan, advice_id=advice, now=self.now, automatic=True)
+
+    def test_observed_order_missing_from_new_complete_input_allows_new_auto_decision(self):
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                advice = self.observed_submission(kind)
+                self.assertTrue(self.blocked(advice))  # Manual drafts have no live list comparison.
+                with patch.object(auto, 'current_plan', return_value=self.plan), patch.object(auto, 'payment_pin', return_value=True):
+                    candidate, status = auto.select_plan(self.conn, BANK, advice, self.raw, self.now)
+                self.assertEqual(status, 'ready')
+                self.assertEqual(candidate, ('execute_' + kind, 0, self.plan))
+                self.assertTrue(self.automatic_blocked(advice - 1))
+
+    def test_absent_or_ambiguous_evidence_cannot_release_original_claim(self):
+        advice = self.observed_submission(result='absent_from_waiting_list')
+        self.assertTrue(self.automatic_blocked(advice))
+        advice = self.observed_submission(input_records=[self.cancelled])
+        self.assertTrue(self.automatic_blocked(advice))
+        with self.conn:
+            self.conn.execute("DELETE FROM jd_execution_journal WHERE kind='pending_snapshot'")
+        self.assertTrue(self.automatic_blocked(advice))
+        advice = self.observed_submission(input_complete=False)
+        self.assertTrue(self.automatic_blocked(advice))
+        advice = self.observed_submission()
+        self.assertTrue(self.automatic_blocked(advice))  # Conflicting snapshots at one timestamp.
+
+    def test_reappeared_order_or_incomplete_current_records_still_block(self):
+        advice = self.observed_submission()
+        for update in ({'records': [self.cancelled]}, {'complete': False}, {'total_count': 1}, {'status': 'stale'}):
+            with self.subTest(update=update), patch.dict(self.account['pending_orders'], update):
+                self.assertTrue(self.automatic_blocked(advice))
+        self.assertFalse(self.automatic_blocked(advice))
+        self.account['component_times']['pending_orders'] = (self.now - timedelta(minutes=5)).isoformat()
+        self.assertTrue(self.automatic_blocked(advice))
+
+    def test_live_recheck_and_final_claim_for_observed_then_absent_order(self):
+        advice = self.observed_submission()
+        reader = Mock()
+        module = 'monitor.jd_desktop_limit_buy'
+        def confirm(reader, bank, plan, claim):
+            claim()
+            return {'order_submitted': True, 'returned_home': True}
+        for reappeared in (True, False):
+            request = {'id': uuid4().hex, 'bank': BANK, 'source': 'auto', 'action': 'execute_take_profit_stop_loss',
+                       'status': 'queued', 'requested_at': self.now.isoformat(), 'advice_id': advice,
+                       'order_index': 0, 'plan': self.plan}
+            self.store.set_state('jd_desktop_review', request)
+            reader.read_pending_orders.return_value = {'complete': True, 'total_count': int(reappeared),
+                                                       'records': [self.cancelled] if reappeared else []}
+            with (patch(module+'.current_plan', return_value=self.plan), patch(module+'.prepare') as prepare,
+                  patch(module+'.confirm', side_effect=confirm) as submit, patch.object(auto, 'accounts', return_value=[self.account])):
+                self.assertTrue(desktop.process_review(self.conn, reader, auto_limit_orders=True))
+            self.assertEqual(prepare.call_count, int(not reappeared))
+            self.assertEqual(submit.call_count, int(not reappeared))
+            self.assertEqual(desktop.review_state(self.conn)['mutation_claimed'], not reappeared)
+            self.assertEqual(self.automatic_blocked(advice), not reappeared)
+        self.assertEqual(reader.read_pending_orders.call_count, 2)
 
     def test_all_five_types_allow_new_decision_after_matching_verified_cancellation(self):
         for kind in KINDS:
