@@ -96,6 +96,53 @@ class ModelSelectionTests(unittest.TestCase):
         finally:server.shutdown();server.server_close();worker.join()
 
 class ModelCatalogTests(unittest.TestCase):
+    def write_catalog(self,root,version,models_list,identity='test-account'):
+        (Path(root)/'models_cache.json').write_text(json.dumps({'fetched_at':'2026-12-15',
+            'client_version':version,'identity':identity,'models':[
+                {'slug':model,'display_name':model,'visibility':'list'} for model in models_list]}),encoding='utf-8')
+
+    def test_older_desktop_overwrite_does_not_remove_new_cli_models(self):
+        with TemporaryDirectory() as tmp,patch.dict('os.environ',{'CODEX_HOME':tmp}):
+            self.write_catalog(tmp,'0.177.4',['gpt-6.3-astra','gpt-6.2-sol'])
+            expected=models.catalog()
+            self.write_catalog(tmp,'0.174.0',['gpt-6.2-sol'])
+            self.assertEqual(models.catalog(),expected)
+
+    def test_same_version_refresh_can_remove_models_instead_of_unioning_forever(self):
+        with TemporaryDirectory() as tmp,patch.dict('os.environ',{'CODEX_HOME':tmp}):
+            self.write_catalog(tmp,'0.177.4',['gpt-6.3-astra','gpt-6.2-sol']);models.catalog()
+            self.write_catalog(tmp,'0.177.4',['gpt-6.2-sol'])
+            self.assertEqual([m['id'] for m in models.catalog()[0]],['gpt-6.2-sol'])
+            self.write_catalog(tmp,'0.174.0',['gpt-6.2-sol'])
+            self.assertEqual([m['id'] for m in models.catalog()[0]],['gpt-6.2-sol'])
+
+    def test_account_change_cannot_reuse_another_accounts_newer_catalog(self):
+        with TemporaryDirectory() as tmp,patch.dict('os.environ',{'CODEX_HOME':tmp}):
+            self.write_catalog(tmp,'0.177.4',['gpt-6.3-astra']);models.catalog()
+            self.write_catalog(tmp,'0.174.0',['gpt-6.2-sol'],identity='different-test-account')
+            self.assertEqual([m['id'] for m in models.catalog()[0]],['gpt-6.2-sol'])
+
+    def test_client_identity_changes_but_login_account_scope_is_preserved(self):
+        with TemporaryDirectory() as tmp,patch.dict('os.environ',{'CODEX_HOME':tmp}):
+            auth=Path(tmp)/'auth.json'
+            auth.write_text(json.dumps({'auth_mode':'chatgpt','tokens':{
+                'account_id':'test-a','access_token':'synthetic-token-must-not-be-copied'}}))
+            self.write_catalog(tmp,'0.177.4',['gpt-6.3-astra'],identity='new-cli-identity');models.catalog()
+            saved=(Path(tmp)/'gold-monitor-models-cache.json').read_text()
+            self.assertNotIn('synthetic-token',saved);self.assertNotIn('test-a',saved)
+            self.write_catalog(tmp,'0.174.0',['gpt-6.2-sol'],identity='old-desktop-identity')
+            self.assertEqual(models.catalog()[0][0]['id'],'gpt-6.3-astra')
+            auth.write_text(json.dumps({'auth_mode':'chatgpt','tokens':{'account_id':'test-b'}}))
+            self.assertEqual(models.catalog()[0][0]['id'],'gpt-6.2-sol')
+
+    def test_damaged_owned_cache_and_unwritable_home_do_not_break_the_picker(self):
+        with TemporaryDirectory() as tmp,patch.dict('os.environ',{'CODEX_HOME':tmp}):
+            self.write_catalog(tmp,'0.177.4',['gpt-6.3-astra'])
+            (Path(tmp)/'gold-monitor-models-cache.json').write_text('broken')
+            with patch.object(models.os,'replace',side_effect=PermissionError):
+                self.assertEqual(models.catalog()[0][0]['id'],'gpt-6.3-astra')
+            self.assertFalse(list(Path(tmp).glob('.gold-models-*.tmp')))
+
     def test_cli_home_cache_is_sanitized_and_missing_or_bad_cache_is_harmless(self):
         with TemporaryDirectory() as tmp,patch.dict('os.environ',{'CODEX_HOME':tmp}):
             self.assertEqual(models.catalog(),([],None))
