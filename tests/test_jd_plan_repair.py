@@ -59,6 +59,23 @@ class PlanRepairTests(unittest.TestCase):
         before=deepcopy(self.good);before['suggested_orders']=[self.good['order_management'][0]['next_orders'][0]]
         self.assertTrue(preview(before,self.inputs['accounts']['zheshang'],fixtures.NOW)[1])
 
+    def test_replace_only_is_repaired_into_executable_cancel_successor_intent(self):
+        source=self.inputs['accounts']['zheshang']
+        source['order_replacement_mode']='cancel_then_reanalyse'
+        bad=deepcopy(self.bad);bad['suggested_orders']=[]
+        bad['order_management']=[{'order_key':self.old['order_key'],'action':'replace',
+            'replacement':{'price_cny':910},'reason':'目标调整。'}]
+        errors=feedback(bad,source,fixtures.NOW)
+        self.assertTrue(any('不支持直接改单' in e for e in errors['errors']))
+        self.view.live_account_advice=DailyLiveAdviceSet.model_validate({'zheshang':bad})
+        with patch('monitor.jd_plan_repair.run_model',return_value=self.answer) as model:
+            view,result=self.execute()
+        model.assert_called_once()
+        self.assertEqual(result['zheshang']['status'],'resolved')
+        management=view.live_account_advice.zheshang.order_management[0]
+        self.assertEqual(management.action,'cancel')
+        self.assertTrue(management.next_orders)
+
     def test_one_correction_preserves_market_and_produces_cancel_then_fresh_analysis_intent(self):
         def model(*args):
             args[-1].update(input=7,output=5,cached=2)

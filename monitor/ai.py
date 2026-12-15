@@ -338,6 +338,11 @@ class AIAnalyst:
 
                 context['_desktop_auto_orders_enabled'] = execution_control(
                     store.conn, fallback=self.settings.jd_desktop_auto_limit_orders)['enabled']
+                if context['_desktop_auto_orders_enabled'] and context.get('live_readonly_accounts'):
+                    live=context['live_readonly_accounts']
+                    context['live_readonly_accounts']={**live,'accounts':{
+                        bank:{**source,'order_replacement_mode':'cancel_then_reanalyse'}
+                        for bank,source in live.get('accounts',{}).items()}}
         self._generation = control(store.conn, self.analyst)["generation"]
         if not active(store.conn, self.analyst, self._generation):
             return None

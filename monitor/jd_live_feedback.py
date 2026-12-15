@@ -115,3 +115,37 @@ def strategy_review(conn,account,model,now=None):
     if entry:result['entry_reassessment']=entry
     if latest.get('participation_review') is not None:result['participation_review']=latest['participation_review']
     return result
+
+
+def trade_lifecycle(conn, account, model, now):
+    """First assessment of the observed holding episode; never infer an actual fill.
+
+    A new trade banner or a material holdings change starts another episode.
+    Price/target/horizon revisions do not reset its clock. Bound the query and
+    expose truncation rather than claim that an unseen origin is known.
+    """
+    bank=account['bank'];grams=account.get('total_grams')
+    if grams is None:return None
+    trade_id=(account.get('recent_trade') or {}).get('trade_id')
+    rows=conn.execute("SELECT id,created_at,advice_json FROM jd_live_advice WHERE bank=? AND analyst=? "
+                      "AND julianday(created_at)<=julianday(?) ORDER BY id DESC LIMIT 513",
+                      (bank,model,now.isoformat())).fetchall()
+    episode=[]
+    for identifier,at,raw in rows[:512]:
+        value=json.loads(raw);state=value.get('input_state') or {}
+        before=state.get('total_grams')
+        if (before is None or abs(before-grams)>.001
+                or (state.get('recent_trade') or {}).get('trade_id')!=trade_id):break
+        episode.append((identifier,at,value))
+    if not episode:return None
+    identifier,at,first=episode[-1];started=stamp(at)
+    if not started:return None
+    truncated=len(episode)==512 and len(rows)>512
+    return {'first_advice_id':identifier,'first_assessed_at':at,
+            'original_horizon':None if truncated else first.get('trade_horizon'),
+            'latest_horizon':episode[0][2].get('trade_horizon'),
+            'elapsed_hours':round(max(0,(now-started).total_seconds()/3600),2),
+            'original_thesis':None if truncated else (first.get('reassessment') or {}).get('thesis'),
+            'recent_trade_id':trade_id,
+            'origin_truncated':truncated,
+            'basis':'consecutive_assessments_of_observed_holdings_and_trade_banner_not_fill_time'}

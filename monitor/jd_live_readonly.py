@@ -500,8 +500,10 @@ def model_input(conn,now=None):
                     if value.get('limit_buy_reviews'):
                         brief['limit_buy_reviews']=[{k:s.get(k) for k in (('decision','basis','reason') if s.get('decision')=='not_worthwhile' else
                             ('decision','entry_price_cny','target_price_cny','risk_exit_cny','grams','expires_at','basis','reason'))} for s in value['limit_buy_reviews']]
-                    from .jd_live_feedback import strategy_review
+                    from .jd_live_feedback import strategy_review,trade_lifecycle
                     brief['strategy_review']=strategy_review(conn,row,name,now)
+                    if lifecycle:=trade_lifecycle(conn,row,name,now):
+                        brief['trade_lifecycle']=lifecycle
                     if value.get('action') not in ('buy','sell'):
                         # Waiting/data outages must not erase the last actual trade proposal.
                         from .controls import control

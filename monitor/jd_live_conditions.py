@@ -74,6 +74,8 @@ def validate_structure(value,source,now,minimum_buy_grams=None):
         replacement=item.get('replacement')
         if item['action']!='replace' and replacement is not None:checks.append('保留或撤销建议不应附修改参数')
         if item['action']=='replace':
+            if source.get('order_replacement_mode')=='cancel_then_reanalyse':
+                checks.append('连接层不支持直接改单，请用cancel和next_orders，撤成后由新分析重验')
             changes={k:v for k,v in (replacement or {}).items() if v is not None}
             expiry_only=set(changes)=={'expires_at'}
             if not changes:checks.append('修改建议未指定新参数')

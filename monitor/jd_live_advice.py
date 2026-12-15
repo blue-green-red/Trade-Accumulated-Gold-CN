@@ -111,8 +111,8 @@ class DailyLiveAdviceSet(LiveAdviceSet):
 
 ACCOUNT_HORIZON = "按日线制定波段策略，自选交易日数，机会少时可长期等待，风控可盘中执行。"
 
-ACCOUNT_INPUT_RULES="""- 逐户核对本轮双边报价、余额、持仓、卖费、挂单与风险预算。
-- 用query_market_history自选起止时间。先查已完成的黄金9999日K推演波段，再用浙商当天分时核对执行。核算当前成交用本行实时双边价和费率。"""
+ACCOUNT_INPUT_RULES="""- 核对各户报价、余额、持仓、卖费、挂单及风险预算；结合trade_lifecycle核对原计划起点、周期、已等待时间与成交变化，勿将异步余额、持仓拼成新净资产。
+- query_market_history自选范围：已完成的黄金9999日K推演波段，浙商当天分时核对执行；当前成交用本行双边价与费率。"""
 
 ACCOUNT_ENTRY_MANUAL = (
     "participate账户若日线逻辑成立、基准费后为正、退出明确且整仓损失可控，默认建议现价买入；"
@@ -125,11 +125,11 @@ ACCOUNT_ENTRY_DESKTOP = (
 ACCOUNT_EXIT_MANUAL = "失效时明确人工减仓、退出或复评。"
 ACCOUNT_EXIT_DESKTOP = "失效价和减仓克重明确时提前挂止损单。同一批克重的止盈、止损均明确时优先用组合单。仍需信号时给复评，已越过触发价时按新价复评。"
 
-_ACCOUNT_STRATEGY_RULES="""1. 核对本轮账户和报价。失守先处理现仓、旧挂单及新增风险；现金扣待买占用，风险合计现仓、待单、新仓及跳空。
-2. 用日K结构、波动和驱动独立推导目标、交易日数与失效，观望也写price_basis。黄金9999目标同值视为浙商情景卖价，允许推演采样外目标；旧高低点是参考。区分波段假设与盘中执行，目标、周期或规模变化说明新依据。
-3. 同一基准、弱反弹、失效情景下，比较不增、较小和较大新增的增量费后得失并选择克重；现仓已参与上涨不能单独否决新增，现仓贡献与新增成本分开。
-4. {entry_rule}首笔可大仓，按机会和整仓损失定规模；balanced均衡比较，wait在证据分歧时偏等待。再次加仓说明成交后新增的优势。
-5. 防踏空比较浅回调、突破和回踩；止盈比较续持、部分与全部兑现。弱反弹不回本可减仓，但不能单独否决入场。观望指出具体反证和错过空间。到价可兑现给限价卖单。{exit_rule}"""
+_ACCOUNT_STRATEGY_RULES="""1. 先处理失守、现仓与旧单；现金扣待买占用，风险合计现仓、待单、新仓及跳空。风险预算是承受上限，不是续持依据。
+2. 用日K、波动和驱动独立推导目标、交易日数与失效，观望也写price_basis。黄金9999目标同值视为浙商情景卖价，可推演采样外目标。沿用交易起点与已等待时间，周期可改，延长须有新依据，不逐轮重置。
+3. 同一基准、弱反弹、失效情景下比较不增、小增、大增的增量费后得失；现仓贡献与新增成本分开。退出后重入独立重定目标、买价与规模，补查旧数据不单独支持抬目标、追高或加量。
+4. {entry_rule}首笔、重入均可大仓，按机会和整仓损失定量；balanced均衡比较，wait在分歧时偏等待。加仓说明新增优势，弱反弹不回本不单独否决入场。
+5. 防踏空比较浅回调、突破和回踩；观望说明反证和错过空间。以当前净卖出价值比较续持、部分与全部兑现；假设转弱或目标下调时重选实际退出价与克重，留旧单说明其优势。到价可兑现给限价卖单。{exit_rule}"""
 
 ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_MANUAL, exit_rule=ACCOUNT_EXIT_MANUAL)
 DESKTOP_ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_DESKTOP, exit_rule=ACCOUNT_EXIT_DESKTOP)
@@ -137,13 +137,13 @@ DESKTOP_ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOU
 ACCOUNT_OUTPUT_RULES="""- 只给启用账户提供建议。无输入填null，数据过期填wait。trade_horizon用交易日数；无交易路径填null，仍给市场预判。
 - 即时buy填写immediate_buy_case及entry_band。用区间上限核算费用、预算和风险，price_condition填none、price_cny填null。
 - 低位可提前挂买时用基准目标填写limit_buy_reviews及匹配的suggested_orders。否则给上涨或回调复评条件，超原买价上限按新双边重估。
-- valid_for_minutes通常填null；具体有效期由明确事件决定。达到保护边界或关键假设失效时可当天退出。"""
+- valid_for_minutes通常填null。目标、周期、规模变化在change_summary说明新增依据；退出取舍落实到订单或复评条件，留单说明为何更优。保护边界或假设失效可当天退出。"""
 
 DESKTOP_ORDER_OUTPUT_RULES = f"""- suggested_orders用于自动挂单，expires_at按京东1日；同批主动作hold或wait。支持{'、'.join(ORDER_LABELS)}，按价格和克重执行。
 - 每户待成交最多{MAX_PENDING_CONDITIONAL_ORDERS}笔，组合/部分成交各占一笔；组合两腿均占触发价，新旧单不得同价或重复占用现金、克重。
 - limit_buy低于本行买价，匹配limit_buy_reviews的recommend价、量、截止及日线周期。limit_sell/take_profit高于卖价，stop_loss低于卖价，三者loss_price_cny=null。
 - take_profit_stop_loss须止损＜卖价＜止盈，loss_price_cny填止损，任一腿只卖同一份grams；止损引用同价且选sell的失效/风控情景。不同仓位退出价用exit_layers分配，未成交新增不算已有保护。
-- 每轮独立重估；有新依据且收益、风险或仓位安排实质改善才撤换，噪声和显示精度差异不换单。cancel引用确切order_key，换单填next_orders；撤成并刷新后重验意图，改价、量或退出范围在change_summary说明新依据。纯撤单next_orders=[]。即时买卖和replace不自动执行。"""
+- 每轮独立重估；收益、风险或仓位实质改善才撤换，噪声和显示精度差异不换单。换单用cancel引用确切order_key并填next_orders，不用replace；撤成刷新后由新分析重验，改价、量或退出范围在change_summary说明新依据。纯撤单next_orders=[]。即时买卖不自动执行。"""
 
 PROMPT="\n" + "\n".join(("真实账户规则（live_readonly_accounts）", ACCOUNT_HORIZON,
                          ACCOUNT_INPUT_RULES, ACCOUNT_STRATEGY_RULES, ACCOUNT_OUTPUT_RULES))

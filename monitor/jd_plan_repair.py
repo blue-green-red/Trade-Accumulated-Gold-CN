@@ -42,7 +42,8 @@ def feedback(raw,source,now,minimum=None):
     part=source.get('pending_orders') or {}
     if (source.get('status')!='fresh' or (source.get('quote') or {}).get('status')!='fresh'
             or part.get('status')!='fresh' or part.get('complete') is not True):return None
-    has_plan=raw.get('suggested_orders') or any(i.get('next_orders') for i in raw.get('order_management',[]))
+    has_plan=raw.get('suggested_orders') or any(i.get('next_orders') or i.get('action')=='replace'
+                                             for i in raw.get('order_management',[]))
     if not has_plan:return None
     _,warnings=preview(raw,source,now,minimum)
     if not warnings:return None

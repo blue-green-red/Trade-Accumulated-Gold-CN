@@ -1169,7 +1169,30 @@ def sync_desktop(store, reader, *, refresh_panels=False):
             continue
         data = snapshots.get(bank)
         observed_at = first_observed_at
+        row = store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank=?", (bank,)).fetchone()
+        previous = json.loads(row[0]) if row else {}
         extra = reader.refresh_panels(bank) if refresh_panels else {}
+        if refresh_panels and data is not None:
+            from .jd_account_coherence import core_identity, cash_ahead_of_holdings
+
+            before = data
+            after, observed_at = retry_ui(lambda: read_core((bank,)), "补采后核对首页持仓",
+                                          ready=lambda snapshot: bank in snapshot[0])
+            data = after.get(bank)
+            if data is not None and (core_identity(before) != core_identity(data)
+                    or cash_ahead_of_holdings(previous, data, (extra.get('cash') or (None,))[0])):
+                # One targeted retry, then keep quotes/protection usable without inventing NAV.
+                extra = reader.refresh_panels(bank)
+                after, observed_at = retry_ui(lambda: read_core((bank,)), "成交变化后核对首页持仓",
+                                              ready=lambda snapshot: bank in snapshot[0])
+                before, data = data, after.get(bank)
+                if data is not None:
+                    anchor = cash_ahead_of_holdings(previous, data, (extra.get('cash') or (None,))[0])
+                    if core_identity(before) != core_identity(data) or anchor:
+                        extra.pop('cash', None)
+                        data.update(cash_cny=None, cash_source='unknown', cash_scope=None)
+                        data['coverage']['cash_balance'] = 'inconsistent'
+                        if anchor:data['cash_coherence_anchor'] = anchor
         if data is None and refresh_panels:
             # A full refresh may have uncovered a product page hidden by the orders view.
             after, observed_at = retry_ui(lambda: read_core((bank,)), "返回首页后的持仓与报价",
@@ -1213,11 +1236,17 @@ def sync_desktop(store, reader, *, refresh_panels=False):
                         data["sellable_grams"] = float(available)
                         data["component_times"]["sellable_grams"] = datetime.now(timezone.utc).isoformat()
                         data["coverage"]["sellable_grams"] = "available"
-        row = store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank=?", (bank,)).fetchone()
-        previous = json.loads(row[0]) if row else {}
         if previous.get("source") == SOURCE and previous.get("product_sku") == data.get("product_sku"):
             same_holdings = all(previous.get(key) == data.get(key) for key in ("total_grams", "average_cost_cny"))
-            preserve_components(data, previous, keep_account_components=not refresh_panels and same_holdings)
+            same_trade = ((previous.get('recent_trade') or {}).get('trade_id')
+                          == (data.get('recent_trade') or {}).get('trade_id'))
+            if not refresh_panels and same_holdings and previous.get('cash_coherence_anchor'):
+                data['cash_coherence_anchor'] = previous['cash_coherence_anchor']
+            elif (not refresh_panels and same_holdings and not same_trade
+                  and previous.get('cash_cny') is not None):
+                data['cash_coherence_anchor'] = {key:previous.get(key)
+                                               for key in ('total_grams','cash_cny','recent_trade')}
+            preserve_components(data, previous, keep_account_components=not refresh_panels and same_holdings and same_trade)
         record_success(store.conn, bank, data, observed_at)
         captured = True
     if not captured:
