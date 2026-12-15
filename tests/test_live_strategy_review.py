@@ -88,6 +88,9 @@ class StrategyReviewTests(unittest.TestCase):
         # A passive poll cannot erase the conflict and validate that same balance.
         sync_desktop(self.store,self.reader(300,946000,trade))
         self.assertIn('cash_coherence_anchor',self.stored())
+        failed=self.reader(300,946000,trade);failed.refresh_panels.return_value={}
+        self.assertEqual(sync_desktop(self.store,failed,refresh_panels=True),'partial')
+        self.assertIn('cash_coherence_anchor',self.stored())
         self.assertEqual(sync_desktop(self.store,self.reader(300,946000,trade),refresh_panels=True),'partial')
         self.assertEqual(sync_desktop(self.store,self.reader(0,946000,trade),refresh_panels=True),'completed')
         self.assertEqual(self.stored()['cash_cny'],946000)
@@ -108,6 +111,44 @@ class StrategyReviewTests(unittest.TestCase):
         self.assertEqual(self.stored()['cash_coherence_anchor']['cash_cny'],949000)
         self.assertEqual(sync_desktop(self.store,self.reader(0,787000,trade),refresh_panels=True),'partial')
         self.assertIsNone(self.stored()['cash_cny'])
+
+    def test_missing_order_and_cash_transition_detect_stale_trade_banner(self):
+        empty={'complete':True,'records':[]}
+        for action,grams,price,before,after in [('sell',300,823,700000,945800),
+                                               ('buy',200,788,900000,742400)]:
+            holding=300 if action=='sell' else .0005
+            old={'total_grams':holding,'cash_cny':before,'recent_trade':{'trade_id':'old'},
+                 'pending_orders':{'complete':True,'records':[{'order_key':'a'*24,
+                     'action':action,'grams':grams,'price_cny':price,'status':'pending'}]}}
+            current={'total_grams':holding,'recent_trade':{'trade_id':'old'}}
+            anchor=cash_ahead_of_holdings(old,current,after,empty)
+            self.assertIsNotNone(anchor)
+            self.assertIn('pending_orders',anchor)
+            self.assertIsNone(cash_ahead_of_holdings(old,current,before,empty))
+            self.assertIsNone(cash_ahead_of_holdings(old,current,after,{'complete':False,'records':[]}))
+        old={'total_grams':200,'cash_cny':700000,'pending_orders':{'records':[{
+            'order_key':'a'*24,'kind':'take_profit_stop_loss','action':'sell','grams':200,
+            'price_cny':833,'loss_price_cny':790,'status':'pending'}]}}
+        self.assertIsNotNone(cash_ahead_of_holdings(old,{'total_grams':200},857368,empty))
+
+    def test_full_collection_rejects_missing_order_cash_mix_without_new_banner(self):
+        old_trade={'trade_id':'unchanged-banner'}
+        for action,holding,after_grams,before,cash in [('sell',300,0,700000,945800),
+                                                    ('buy',.0005,200.0005,900000,742400)]:
+            initial=self.reader(holding,before,old_trade)
+            order={'order_key':'b'*24,'action':action,'kind':'limit_'+action,
+                   'grams':300 if action=='sell' else 200,'price_cny':823 if action=='sell' else 788,
+                   'expires_at':(self.now+timedelta(days=1)).isoformat(),'status':'pending'}
+            initial.refresh_panels.return_value['pending_orders']={'complete':True,'total_count':1,'records':[order]}
+            self.assertEqual(sync_desktop(self.store,initial,refresh_panels=True),'completed')
+            mixed=self.reader(holding,cash,old_trade)
+            mixed.refresh_panels.return_value['pending_orders']={'complete':True,'total_count':0,'records':[]}
+            self.assertEqual(sync_desktop(self.store,mixed,refresh_panels=True),'partial')
+            self.assertIsNone(self.stored()['cash_cny'])
+            resolved=self.reader(after_grams,cash,old_trade)
+            resolved.refresh_panels.return_value['pending_orders']={'complete':True,'total_count':0,'records':[]}
+            self.assertEqual(sync_desktop(self.store,resolved,refresh_panels=True),'completed')
+            self.assertEqual(self.stored()['cash_cny'],cash)
 
     def test_trade_during_panel_collection_rereads_balance_and_home_once(self):
         reader=self.reader(200,790000)
