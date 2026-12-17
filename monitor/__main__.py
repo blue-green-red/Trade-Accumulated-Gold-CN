@@ -267,6 +267,7 @@ class Monitor:
         try:
             from .jd_live_buy_guard import ENTRY_EVENT_PREFIX, matching_entry_event
             from .jd_live_buy_watch import pending_events
+            from .jd_live_expiry import ORDER_EXPIRY_PREFIX
             from .jd_live_preflight import prepare as prepare_live
             coverage_store = Store(self.settings.db_path)
             try:
@@ -282,6 +283,12 @@ class Monitor:
                 from .research_evidence import select_news
                 jin10_recent=select_news(coverage_store.get_state('jin10_flash',jin10_recent or []),snap.get('ts') or utc_now())
                 pending = {name: pending_events(coverage_store.conn, name, utc_now()) for name in due}
+                if live_preflight.get('status') == 'degraded':
+                    # An unverified account cannot consume its one pre-expiry review.
+                    missing = live_preflight.get('missing', {})
+                    pending = {name: [e for e in events if not (
+                        e['id'].startswith(ORDER_EXPIRY_PREFIX) and e['data']['bank'] in missing)]
+                        for name, events in pending.items()}
                 due = {name: self.analysts[name].due(store=coverage_store, pending=pending[name]) if name in automatic else trigger
                        for name, trigger in due.items()}
                 due = {name: trigger for name, trigger in due.items() if trigger}
@@ -343,7 +350,7 @@ class Monitor:
                         if not manual:return name,None
                     model_context = deepcopy(context)
                     submitted = kept = pending[name]
-                    recheck = {e['id'] for e in submitted if e['id'].startswith((ENTRY_EVENT_PREFIX, 'live-move:'))
+                    recheck = {e['id'] for e in submitted if e['id'].startswith((ENTRY_EVENT_PREFIX, 'live-move:', ORDER_EXPIRY_PREFIX))
                                or e['id'].startswith('live-price:') and e['data'].get('quote_side') == 'buy'
                                and not e['data'].get('order_key')}
                     if recheck:
@@ -359,7 +366,7 @@ class Monitor:
                             elif event_id in current:
                                 kept.append(current[event_id])
                         if name in automatic and not (trigger := self.analysts[name].due(store=store,pending=kept)):
-                            log.info("%s 派发前价格复评信号已失效，取消自动分析",name)
+                            log.info("%s 派发前复评信号已失效，取消自动分析",name)
                             return name,None
                     model_context['event_coverage'] = {name: [e['id'] for e in kept]}
                     model_context['trigger_events'] = [{k: e[k] for k in ('id', 'reason', 'observed_at', 'data')} for e in kept]

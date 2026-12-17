@@ -287,6 +287,52 @@ class WorkerPreflightTests(unittest.TestCase):
         from test_risk_accounts import RiskAccountTests
         self.f=RiskAccountTests();self.f.setUp()
     def tearDown(self):self.f.tearDown()
+
+    def test_expiry_event_waits_for_verified_input_and_is_rechecked_before_dispatch(self):
+        from monitor.jd_live_expiry import request_order_reviews
+        f = self.f
+        conn = f.m.store.conn
+        ensure_schema(conn)
+        # Isolate the bank event from the simulated portfolio's startup events.
+        with conn:
+            acknowledge(conn, 'codex', [e['id'] for e in read(conn, 'codex')['pending']])
+        now = datetime.now(timezone.utc)
+        order = parse_order(raw_order(), 'zheshang')
+        order['expires_at'] = (now + timedelta(minutes=25)).isoformat()
+        data = parse_account('zheshang', payload())
+        data.update(quote={'quoted_at':now.isoformat(), 'buy_price_cny':820, 'sell_price_cny':820},
+                    pending_orders={'records':[order], 'total_count':1, 'complete':True},
+                    pending_order_count=1, coverage={'pending_orders':'available'})
+        record_success(conn, 'zheshang', data, now.isoformat())
+        request_order_reviews(conn, accounts(conn, now, selected_bank='zheshang')[0], 'codex', now)
+        event, = read(conn, 'codex')['pending']
+        analyst = Mock()
+        analyst.due.side_effect = lambda *, store, pending: event['reason'] if pending else None
+        analyst.analyze.return_value = None
+        f.m.analysts = {'codex':analyst}
+
+        def run(status='ready', remove=False):
+            def context(*args):
+                if remove:
+                    data.update(pending_orders={'records':[], 'total_count':0, 'complete':True}, pending_order_count=0)
+                    record_success(conn, 'zheshang', data, now.isoformat())
+                return {'xauusd':4000, 'live_readonly_accounts':model_input(conn, now)}
+            result = {'status':status, 'can_analyze':True, 'missing':{'zheshang':['cash']} if status=='degraded' else {}}
+            with patch('monitor.jd_live_preflight.prepare', return_value=result), patch.object(f.m,'ai_context',side_effect=context):
+                f.m._ai_worker(f.snap, {}, {'codex':event['reason']}, automatic={'codex'})
+
+        run('degraded')
+        analyst.analyze.assert_not_called()
+        self.assertEqual(read(conn, 'codex')['pending'], [event])
+        run()
+        analyst.analyze.assert_called_once()
+        sent = analyst.analyze.call_args.args[0]
+        self.assertEqual(sent['event_coverage']['codex'], [event['id']])
+        self.assertEqual(sent['trigger_events'][0]['data']['order_key'], order['order_key'])
+        run(remove=True)
+        analyst.analyze.assert_called_once()
+        self.assertEqual(read(conn, 'codex')['pending'], [])
+
     def test_preflight_runs_once_before_shared_context_and_both_models(self):
         f=self.f;sequence=[]
         f.m.analysts={name:Mock() for name in ('codex','claude')}

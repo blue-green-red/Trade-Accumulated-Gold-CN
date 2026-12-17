@@ -260,19 +260,18 @@ class BankMoveReviewTests(unittest.TestCase):
 
     def test_prompt_uses_bank_quotes_to_evaluate_both_routes_without_forcing_trade(self):
         from monitor.jd_live_advice import BuyReview, LiveAdvice
-        self.assertIn('用最新本行买卖价复评', PROMPT)
-        self.assertLess(PROMPT.index('核算费后空间'), PROMPT.index('决定首笔规模'))
-        self.assertIn('防踏空看浅回调、突破和回踩', PROMPT)
-        self.assertIn('用query_market_history自选起止时间', PROMPT)
-        self.assertIn('用日K波动和驱动推导基准区间、交易日数与失效条件', PROMPT)
-        self.assertIn('比较继续持有、部分兑现和退出', PROMPT)
-        self.assertIn('失守时暂停加仓', PROMPT)
-        self.assertIn('现金扣待买单占用，整仓风险计现仓、待单及新增仓的退出损失', PROMPT)
+        self.assertIn('当前成交用本行双边价与费率', PROMPT)
+        self.assertLess(PROMPT.index('增量费后得失'), PROMPT.index('首笔、重入均可大仓'))
+        self.assertIn('防踏空比较浅回调、突破和回踩', PROMPT)
+        self.assertIn('query_market_history自选范围', PROMPT)
+        self.assertIn('用日K、波动和驱动独立推导目标、交易日数与失效', PROMPT)
+        self.assertIn('比较续持、部分与全部兑现', PROMPT)
+        self.assertIn('先处理失守、现仓与旧单', PROMPT)
+        self.assertIn('现金扣待买占用，风险合计现仓、待单、新仓及跳空', PROMPT)
         self.assertIn('到价再定量', BuyReview.model_fields['grams'].description)
         self.assertIn('不强制买入', LiveAdvice.model_fields['limit_buy_reviews'].description)
-        self.assertIn('按把握和损失预算定克重', PROMPT)
-        self.assertIn('首笔可以是大仓', PROMPT)
-        self.assertIn('观望须指出会改变动作的具体反证或执行缺口，并说明可能错过的空间', PROMPT)
+        self.assertIn('按机会和整仓损失定量', PROMPT)
+        self.assertIn('观望说明反证和错过空间', PROMPT)
 
     def test_international_and_two_bank_triggers_are_covered_by_one_model_call(self):
         from monitor.ai import AIAnalyst,MarketView

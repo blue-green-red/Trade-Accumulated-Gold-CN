@@ -843,6 +843,7 @@ def append_price_review_records(conn, key, records):
 def pending_events(conn, model, now):
     """Remove superseded signals and verify actionable confirmations against bank quotes."""
     from .ai_events import read, write
+    from .jd_live_expiry import ORDER_EXPIRY_PREFIX, order_review_current
     from .jd_live_buy_guard import (ENTRY_EVENT_PREFIX, active_routes, plain_buy_levels, plain_buy_observation,
                                    reviewed_breakout, reviewed_price_observation, stored_price_condition, with_active_routes)
     from .jd_live_readonly import accounts, review_context_current
@@ -857,6 +858,8 @@ def pending_events(conn, model, now):
                                   'condition_key': data['condition_key'], 'queued_at': event.get('observed_at'),
                                   'discarded_at': utc_text(now), 'reason': reason})
             return None
+        if event_id.startswith(ORDER_EXPIRY_PREFIX):
+            return event if order_review_current(conn, data, now) else None
         if event_id.startswith('live-retest-reprice:'):
             current = accounts(conn, now, selected_bank=data['bank'])
             return event if any(advice['id'] == data['advice_id'] and advice['analyst'] == model

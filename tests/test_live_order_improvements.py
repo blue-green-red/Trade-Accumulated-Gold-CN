@@ -49,6 +49,16 @@ class ReplacementTests(unittest.TestCase):
         self.f.saved(self.cancel([]))
         self.assertEqual(self.f.latest()['order_management'][0]['checks'],[])
 
+    def test_same_terms_with_a_new_day_is_a_valid_renewal_intent_only(self):
+        later = (fixtures.NOW + timedelta(days=2)).isoformat()
+        self.f.saved(self.cancel([self.f.proposal(expires_at=later)]))
+        latest = self.f.latest()
+        self.assertEqual(latest['order_management'][0]['checks'], [])
+        self.assertEqual(latest['suggested_orders'], [])
+        self.assertEqual(intents.pending(self.f.s.conn, 'zheshang'), [])
+        self.assertEqual(self.f.s.conn.execute('SELECT status FROM jd_replacement_intents').fetchone()[0],
+                         'awaiting_cancel')
+
     def test_partially_filled_noop_uses_remaining_quantity(self):
         old = {**self.old,'status':'partially_filled','grams':5,'filled_grams':2}
         self.assertTrue(same_order(old,self.f.proposal(grams=3)))

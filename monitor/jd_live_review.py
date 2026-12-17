@@ -16,6 +16,7 @@ def request_reviews(store,now=None,after_sync=False,settings=None):
     sync=store.get_state('jd_live_sync_status',{})
     if not after_sync and sync.get('status')=='running' and age(sync.get('at'),now)<180:return False
     from .jd_live_buy_watch import record, request as request_buy_review, sample
+    from .jd_live_expiry import request_order_reviews
     for account in accounts(store.conn,now):
         bank=account['bank']
         point=sample(account,now)
@@ -28,6 +29,7 @@ def request_reviews(store,now=None,after_sync=False,settings=None):
             old_ready=store.get_state(watch_key,False)
             if old_ready!=ready:store.set_state(watch_key,ready)
             if not account['connected']:continue
+            request_order_reviews(store.conn, account, model, now)
             advice=next((v for v in account['advice'] if v['analyst']==model),None)
             data={'bank':bank,'snapshot_revision':account['revision']}
             for tranche in account.get('tracked_tranches', []):

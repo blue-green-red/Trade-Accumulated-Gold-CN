@@ -350,6 +350,84 @@ class StructuredAdviceTests(unittest.TestCase):
 
     def expiry_events(self):return [e for e in read(self.s.conn,'codex')['pending'] if e['id'].startswith('live-expired:')]
 
+    def expiring_orders(self, now):
+        from monitor.jd_live_buy_watch import pending_events
+        from monitor.jd_live_expiry import ORDER_EXPIRY_PREFIX
+        return [e for e in pending_events(self.s.conn, 'codex', now) if e['id'].startswith(ORDER_EXPIRY_PREFIX)]
+
+    def test_order_expiry_review_once_per_deadline_across_reports_and_restart(self):
+        deadline = NOW + timedelta(minutes=30, seconds=1)
+        self.order['expires_at'] = deadline.isoformat()
+        self.fresh_at(NOW)
+        self.saved(self.value(valid_for_minutes=None))
+        request_reviews(self.s, NOW)
+        self.assertEqual(self.expiring_orders(NOW), [])
+        at = NOW + timedelta(seconds=1)
+        request_reviews(self.s, at, after_sync=True)
+        request_reviews(self.s, at)
+        event, = self.expiring_orders(at)
+        self.assertEqual(event['min_gap_minutes'], 0)
+        self.assertEqual(event['data']['order_key'], KEY)
+        self.assertEqual(event['data']['expires_at'], deadline.isoformat())
+        self.assertIn('续挂', event['data']['review'])
+        self.assertIsNone(self.s.get_state('jd_desktop_review'))
+        self.cover()
+        self.saved(self.value(valid_for_minutes=None), at)
+        self.s.conn.close()
+        self.s = Store(self.path)
+        request_reviews(self.s, at)
+        self.assertEqual(self.expiring_orders(at), [])
+        self.data['pending_orders']['records'][0]['expires_at'] = (deadline + timedelta(days=1)).isoformat()
+        at += timedelta(days=1)
+        self.fresh_at(at)
+        request_reviews(self.s, at)
+        renewed, = self.expiring_orders(at)
+        self.assertNotEqual(renewed['id'], event['id'])
+
+    def test_two_due_orders_share_review_and_removed_or_expired_orders_are_pruned(self):
+        deadline = NOW + timedelta(seconds=90)
+        self.order.update(expires_at=deadline.isoformat(), kind='take_profit_stop_loss', loss_price_cny=795.)
+        buy = {**self.order, 'kind':'limit_buy', 'action':'buy', 'order_key':'b'*24,
+               'price_cny':840., 'loss_price_cny':None, 'price_condition':'at_or_below',
+               'status':'partially_filled', 'filled_grams':1.}
+        self.data['pending_orders'].update(records=[self.order, buy], total_count=2)
+        self.data['pending_order_count'] = 2
+        self.fresh_at(NOW)
+        request_reviews(self.s, NOW)
+        events = self.expiring_orders(NOW)
+        self.assertEqual({e['data']['order_key'] for e in events}, {KEY, buy['order_key']})
+        self.assertEqual(len({e['reason'] for e in events}), 1)
+        self.data['pending_orders'].update(records=[self.order], total_count=1)
+        self.data['pending_order_count'] = 1
+        self.fresh_at(NOW)
+        remaining, = self.expiring_orders(NOW)
+        self.assertEqual(remaining['data']['order_key'], KEY)
+        self.assertEqual(self.expiring_orders(deadline), [])
+        request_reviews(self.s, deadline)
+        self.assertEqual(self.expiring_orders(deadline), [])
+
+    def test_order_expiry_review_requires_current_complete_pending_list(self):
+        deadline = (NOW + timedelta(minutes=15)).isoformat()
+        for changes in ({'status':'filled'}, {'status':'cancelled'}, {'expires_at':None},
+                        {'expires_at':NOW.isoformat()}, {'expires_at':'invalid'}):
+            self.order.update(status='pending', expires_at=deadline)
+            self.order.update(changes)
+            record_success(self.s.conn, 'zheshang', self.data, NOW.isoformat())
+            request_reviews(self.s, NOW)
+            self.assertEqual(self.expiring_orders(NOW), [])
+        self.order['expires_at'] = deadline
+        self.data['pending_orders']['complete'] = False
+        self.fresh_at(NOW)
+        request_reviews(self.s, NOW)
+        self.assertEqual(self.expiring_orders(NOW), [])
+        self.data['pending_orders']['complete'] = True
+        self.fresh_at(NOW)
+        request_reviews(self.s, NOW)
+        self.assertEqual(len(self.expiring_orders(NOW)), 1)
+        self.data['pending_orders']['records'][0]['expires_at'] = (NOW + timedelta(days=1)).isoformat()
+        self.fresh_at(NOW)
+        self.assertEqual(self.expiring_orders(NOW), [])
+
     def test_expiry_review_persists_across_rounds_restart_and_does_not_extend_validity(self):
         value=self.value(review_conditions=[self.condition()],valid_for_minutes=15)
         self.saved(value)

@@ -1,12 +1,53 @@
-"""One expiry review for each consecutive economic plan, persisted across processes."""
+"""Independent expiry reviews for working bank orders and consecutive advice plans."""
 import hashlib
 import json
+from datetime import timedelta, timezone
 
-from .ai_events import read,write
+from .ai_events import enqueue, read, write
 from .controls import control
 from .jd_live_conditions import stamp
 from .jd_live_feedback import plan_signature
 from .jd_live_semantics import plan_terms,same_plan
+
+
+ORDER_EXPIRY_PREFIX = 'live-order-expiry:'
+ORDER_REVIEW_LEAD = timedelta(minutes=30)
+
+
+def expiring_orders(account, now):
+    """Use the bank's deadline, including minute precision, independently of advice revisions."""
+    pending = account.get('pending_orders') or {}
+    records = pending.get('records') or []
+    if (not account.get('connected') or (account.get('quote') or {}).get('status') != 'fresh'
+            or pending.get('status') != 'fresh' or pending.get('complete') is not True
+            or pending.get('total_count', len(records)) != len(records)):
+        return
+    for order in records:
+        deadline = stamp(order.get('expires_at'))
+        if (order.get('order_key') and order.get('status') in ('pending', 'partially_filled')
+                and deadline and now < deadline <= now + ORDER_REVIEW_LEAD):
+            yield order, deadline
+
+
+def request_order_reviews(conn, account, model, now):
+    from .jd_live_readonly import PRODUCTS
+
+    bank = account['bank']
+    for order, deadline in expiring_orders(account, now):
+        key = order['order_key']
+        event_id = f'{ORDER_EXPIRY_PREFIX}{model}:{bank}:{key}:{deadline.astimezone(timezone.utc).isoformat()}'
+        enqueue(conn, model, f'真实账户条件单到期前复评：{PRODUCTS[bank][1]}', 0, event_id=event_id,
+                payload={'bank': bank, 'order_key': key, 'expires_at': order['expires_at'],
+                         'review': '比较原价续挂、调整价量和到期不续，说明取舍及保护中断风险。续挂按换单处理，keep仅保留至原截止。'})
+
+
+def order_review_current(conn, data, now):
+    """Discard obsolete requests after account refresh or a wait in the analysis queue."""
+    from .jd_live_readonly import accounts
+
+    account = next(iter(accounts(conn, now, include_advice=False, selected_bank=data['bank'])), {})
+    return any(order['order_key'] == data['order_key'] and deadline == stamp(data['expires_at'])
+               for order, deadline in expiring_orders(account, now))
 
 
 def identity(value,revision):
