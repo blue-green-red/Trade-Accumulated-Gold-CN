@@ -85,7 +85,7 @@ class PositionPath(BaseModel):
     target_position_pct:Optional[float]=Field(ge=0,le=100,allow_inf_nan=False,description='路径条件成立后的目标总仓位，非本轮成交量；可至满仓，未知null')
     boundary_scenario_index:Optional[int]=Field(ge=0,le=1,strict=True,description='引用有效且preferred_action=sell的risk_limit或thesis_invalidation的0起索引；仅有压力测试、入场观察或无退出边界填null')
     exit_scope:Literal['tranche','plan']=Field(description='边界终止当前这批仓位或整套建仓；均须成交后刷新重评，非自动续买')
-    exit_layers:list[ExitLayer]=Field(default_factory=list,max_length=4,description='现仓和新增仓采用不同退出价时按existing/new列克重及情景索引；同一退出逻辑填[]')
+    exit_layers:list[ExitLayer]=Field(default_factory=list,max_length=4,description='退出价不同按existing现仓/new新增列克重和情景索引，新增含推荐保留买单的未成交量。相同填[]')
     continuation:str=Field(min_length=1,max_length=1200,description='写后续上涨/回调的可核验条件、动作、保留仓位与退出范围，有明确时限才写截止。省去本轮理由和算式，完整句收尾。')
 
 
@@ -154,7 +154,7 @@ def validate(value,source,now,require=False):
     levels=[n for p in levels if (n:=number(p)) is not None and n>0]
     barrier=max(levels) if levels else None
     from .jd_exit_layers import validate as validate_layers
-    layers, layer_checks = validate_layers(value,source,protections)
+    layers, layer_checks, independent = validate_layers(value,source,protections,now)
     checks.extend(layer_checks)
     if layers:
         path['layer_boundaries'] = layers
@@ -163,6 +163,8 @@ def validate(value,source,now,require=False):
         checks.append('建仓边界与可见退出保护不一致，需先说明并确认撤改后的方案')
     # Even an entry above a stop can overlap it on a gap; bank price-only orders have no lower bound.
     path['execution_note']='到边界或任一保护退出后，暂停旧追加方案，先核对成交、撤改旧买单并刷新账户再复评；独立京东委托不保证成交先后。'
+    if tail := path.get('unallocated_existing_grams'):
+        path['execution_note']+=f'现仓尾差{tail:g}克未分配退出保护。'
     if discarded_observation:
         path['execution_note']='原引用价保留为测算或观察，本轮未设置该退出边界。'+path['execution_note']
     def local(item,text,prefix):
@@ -178,11 +180,16 @@ def validate(value,source,now,require=False):
         if (quote is not None and quote<=barrier) or (value.get('price_condition')=='at_or_below' and entry is not None and entry<=barrier):
             warnings.append('本轮买入已处在退出保护/建仓边界内，须先核对退出与撤改，刷新重评后再决定买入')
     management={o['order_key']:o for o in value.get('order_management',[])}
+    sell_quote=number((source.get('quote') or {}).get('sell_price_cny'))
     unresolved=False
     for order in orders:
         if order.get('action')!='buy' or barrier is None:continue
         item=management.get(order.get('order_key'));entry=number(order.get('price_cny'))
         if entry is not None and entry<=barrier:
+            if (not checks and order.get('order_key') in independent and barrier == boundary
+                    and sell_quote is not None and sell_quote > barrier):
+                path['execution_note']+='保留的低位买单按独立分层评估，成交后须重新核实新增仓保护。'
+                continue
             unresolved=True
             if not item or item.get('action') not in ('cancel','replace'):
                 checks.append('已有买单进入退出边界，须明确人工撤改；价格复评不会撤销京东委托')

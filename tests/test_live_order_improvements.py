@@ -135,6 +135,113 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(saved['position_path']['coverage']['suggested_protected_grams'],10)
         self.assertEqual(saved['position_path']['coverage']['uncovered_after_buys_grams'],5)
 
+    def retained(self, *, held=10.0006, partial=False, protection='draft'):
+        value = self.layered(entry=810)
+        value['position_path']['boundary_scenario_index'] = 0
+        value['suggested_orders'].pop()
+        buy = {**self.case.pending_buy(), 'price_condition':'at_or_below'}
+        if partial:
+            buy.update(status='partially_filled', grams=8, filled_grams=3)
+        records = [buy]
+        value['order_management'] = [{'order_key':buy['order_key'], 'action':'keep', 'reason':'保留低位买单。'}]
+        if protection != 'draft':
+            stop = value['suggested_orders'].pop()
+            old = {**stop, 'action':'sell', 'order_key':'a'*24, 'status':'pending'}
+            item = {'order_key':old['order_key'], 'action':'keep', 'reason':'现仓独立保护。'}
+            if protection == 'switch':
+                old['loss_price_cny'] = 800
+                item.update(action='cancel', next_orders=[stop])
+            records.append(old)
+            value['order_management'].append(item)
+        self.f.data.update(total_grams=held, sellable_grams=held, pending_order_count=len(records))
+        self.f.data['pending_orders'].update(records=records, total_count=len(records))
+        self.f.snapshot()
+        return value
+
+    def test_independent_kept_buy_counts_only_remaining_once_and_keeps_tail_visible(self):
+        for state in ('draft', 'keep', 'switch'):
+            with self.subTest(state=state):
+                self.f.saved(self.retained(partial=True, protection=state))
+                saved = self.f.latest()
+                self.assertEqual(saved['checks'], [])
+                path = saved['position_path']
+                self.assertFalse(path['manual_resolution_required'])
+                self.assertEqual(path['unallocated_existing_grams'], .0006)
+                self.assertIn('0.0006克', path['execution_note'])
+                self.assertEqual({c['price_cny'] for c in saved['review_conditions']}, {800,820})
+                coverage = path['coverage']
+                self.assertEqual(coverage['additional_buy_grams'], 5)
+                self.assertAlmostEqual(coverage['after_all_buys_grams'], 15.0006)
+                self.assertAlmostEqual(coverage['uncovered_after_buys_grams'], 5.0006)
+                self.assertEqual(coverage['confirmed_protected_grams'], 0 if state == 'draft' else 10)
+                self.assertEqual(coverage['suggested_protected_grams'], 10 if state == 'draft' else 0)
+                if state == 'switch':
+                    item = saved['order_management'][1]
+                    self.assertEqual(item['input_order']['loss_price_cny'], 800)
+                    self.assertEqual(item['next_orders'][0]['loss_price_cny'], 820)
+                    self.assertEqual(saved['suggested_orders'], [])
+
+    def test_tail_never_allows_overallocation_or_a_full_milligram_gap(self):
+        for held in (9.9999, 10.001, 11):
+            self.f.saved(self.retained(held=held))
+            path = self.f.latest()['position_path']
+            self.assertTrue(any('已知持仓' in c for c in path['checks']))
+            self.assertNotIn('unallocated_existing_grams', path)
+            self.assertTrue(path['manual_resolution_required'])
+
+    def test_independent_buy_requires_unique_matching_review_and_full_tranche_plan(self):
+        for case in ('duplicate', 'missing', 'wrong_exit', 'wrong_quantity', 'plan', 'short', 'expired'):
+            with self.subTest(case=case):
+                value = self.retained()
+                reviews = value['limit_buy_reviews']
+                if case == 'duplicate': reviews.append(deepcopy(reviews[0]))
+                if case == 'missing': reviews.clear()
+                if case == 'wrong_exit': reviews[0]['risk_exit_cny'] = 799
+                if case == 'wrong_quantity': value['position_path']['exit_layers'][1]['grams'] = 4
+                if case == 'plan': value['position_path']['exit_scope'] = 'plan'
+                if case == 'short': value['suggested_orders'][0]['grams'] = 9
+                if case == 'expired': reviews[0]['expires_at'] = (fixtures.NOW-timedelta(minutes=1)).isoformat()
+                self.f.saved(value)
+                path = self.f.latest()['position_path']
+                self.assertTrue(path['manual_resolution_required'])
+                self.assertTrue(any('已有买单' in c for c in path['checks']))
+
+    def test_only_valid_equal_size_stop_successor_can_change_the_planned_level(self):
+        for changes in (None, {'grams':9}, {'grams':11}, {'kind':'limit_sell', 'loss_price_cny':None},
+                        {'expires_at':(fixtures.NOW-timedelta(minutes=1)).isoformat()}):
+            with self.subTest(changes=changes):
+                value = self.retained(protection='switch')
+                successors = value['order_management'][1]['next_orders']
+                if changes: successors[0].update(changes)
+                else: successors.clear()
+                self.f.saved(value)
+                path = self.f.latest()['position_path']
+                self.assertTrue(any('未归属' in c for c in path['checks']))
+                self.assertTrue(path['manual_resolution_required'])
+                self.assertEqual(path['coverage']['confirmed_protected_grams'], 10)
+
+    def test_reaching_existing_stop_still_pauses_independent_kept_buy(self):
+        value = self.retained(protection='keep')
+        self.f.saved(value)
+        self.f.data['quote'].update(buy_price_cny=820, sell_price_cny=820)
+        self.f.snapshot()
+        self.assertEqual(self.f.latest()['position_path']['state'], 'boundary_reached')
+        self.f.saved(value)
+        self.assertTrue(self.f.latest()['position_path']['manual_resolution_required'])
+
+    def test_retained_buy_does_not_authorize_a_duplicate_or_a_new_entry(self):
+        for entry in (810, 830):
+            value = self.retained()
+            candidate = self.case.candidate(entry)
+            value['suggested_orders'] = [self.case.buy_order(candidate)]
+            if entry != 810:
+                value['limit_buy_reviews'].append(candidate)
+                value['position_path']['exit_layers'][1]['grams'] = 10
+            self.f.saved(value)
+            saved = self.f.latest()
+            self.assertTrue(saved['position_path']['manual_resolution_required'])
+            self.assertTrue(saved['suggested_orders'][0]['checks'])
+
     def test_wrong_allocation_and_crossing_protection_are_rejected(self):
         for field, new in [('grams',9),('boundary_scenario_index',1)]:
             value = self.layered()
