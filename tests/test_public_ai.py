@@ -130,7 +130,8 @@ class PublicTests(unittest.TestCase):
                                                                'weak_target_net_cny_per_gram': 2.47},
                                                    'breakout': {'at_breakout_level_net_cny_per_gram': -3.66,
                                                                 'at_earlier_sell_high_net_cny_per_gram': 4.72}}
-        account['new_buy_capacity_at_input'] = {'cash_after_buy_orders_cny': 12042.32, 'cash_limited_grams': 14.35}
+        account['new_buy_capacity_at_input'] = {'cash_after_buy_orders_cny': 12042.32, 'cash_limited_grams': 14.35,
+                                                'buy_cost_pct': 8.5924, 'free_cash_pct': 79.9112}
         account['participation_review'] = {'waiting': {'net_return_pct': -1.237}}
         for price in (865.32, 868.05, 866.12, 866.91, 872.93, 234.52, 3.66, 12042.32, 7.02, 2.47, 862.17, 876.25, 4.72,
                       864.23, 7.81, 877.75, 858.73, 879.72, 9.13):
@@ -138,6 +139,9 @@ class PublicTests(unittest.TestCase):
             self.assertEqual(self.publish(d, view_id=int(price * 100)), 'unavailable')
         d = content(); d['analysis']['outlook'] = '等待期扣费回报为-1.237%。'
         self.assertEqual(self.publish(d, view_id=12137), 'unavailable')
+        for value in (8.5924, 79.9112):
+            d = content(); d['analysis']['outlook'] = f'预留比例为{value}%。'
+            self.assertEqual(self.publish(d, view_id=int(value * 10000)), 'unavailable')
 
     def test_only_verified_public_unit_examples_become_percentages(self):
         self.context['public_reference']={'sell_fee_rate':.004,'spread_cny':0}

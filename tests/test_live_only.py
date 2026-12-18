@@ -41,7 +41,7 @@ class LiveOnlyTests(unittest.TestCase):
         self.assertIn('本轮时钟取输入的now_bj，缺失时取snapshot_at',info)
         self.assertIn('历史回放也按快照当时判断',info)
         strategy_section=before_output.split('# 交易策略')[1]
-        self.assertIn('防踏空比较浅回调、突破和回踩',strategy_section)
+        self.assertIn('防踏空比较浅回调、突破延续和趋势回踩',strategy_section)
         self.assertIn('仍等深跌须给上行复评点',strategy_section)
         self.assertIn('比较续持、部分与全部兑现',strategy_section)
         self.assertIn('到价可兑现给限价卖单',strategy_section)
@@ -80,6 +80,30 @@ class LiveOnlyTests(unittest.TestCase):
         self.assertIn('上涨或回调复评条件',output)
         self.assertIn('禁止引用私人账户',output)
         self.assertNotIn('防踏空',a.analysis_system({}))
+
+    def test_live_allocation_and_repricing_use_the_same_rules_in_both_modes(self):
+        analyst=AIAnalyst.__new__(AIAnalyst)
+        for source,auto in (('web',False),('desktop',True)):
+            with self.subTest(source=source):
+                analyst.settings=replace(self.settings,jd_live_source=source,jd_desktop_auto_limit_orders=auto)
+                ctx={'live_readonly_accounts':{'accounts':{'zheshang':{'status':'fresh'}}}}
+                system=analyst.analysis_system(ctx)
+                inputs,rest=system.split('# 交易策略')
+                strategy,output=rest.split('# 输出要求')
+                self.assertIn('cash_after_buy_orders_cny已扣待买',inputs)
+                for rule in ('先独立选目标总仓位再拆单','已有小仓、历史克重和旧单不作上限',
+                             '空间和风险支持时可提价、加量','剩余现金再投与等待的机会成本',
+                             '下笔克重及触发条件或留现理由','不强求用满'):
+                    self.assertEqual(strategy.count(rule),1)
+                self.assertIn('上涨或回调复评条件填review_conditions',output)
+                if auto:
+                    self.assertIn('满额优先保留必要保护',output)
+                    self.assertIn('撤成刷新后由新分析重验',output)
+                schema=analyst.result_type(ctx).model_json_schema()['$defs']
+                position=schema['PositionPath']['properties']
+                self.assertIn('勿按订单金额倒推',position['target_position_pct']['description'])
+                self.assertIn('下一笔克重与触发条件',position['continuation']['description'])
+                self.assertIn('多买一档',schema['DailyLiveAdvice']['properties']['reason']['description'])
 
     def test_live_output_accepts_self_selected_trading_days_and_legacy_hours_remain_readable(self):
         value = {'action': 'wait', 'reason': '等待日线机会。', 'risk_note': '保护价触发即复评。',

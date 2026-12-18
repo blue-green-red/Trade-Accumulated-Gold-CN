@@ -50,6 +50,25 @@ def account_risk(source,profile):
     return position,result
 
 
+def buy_allocation(source, buy_cost):
+    """Split cash on the same gross-asset basis as position_pct, before any sales."""
+    gross = number((source.get('account_risk') or {}).get('gross_assets_cny'))
+    cash = number(source.get('cash_cny'))
+    cost = number(buy_cost)
+    if (not gross or cash is None or cost is None or cost > cash + 1e-8
+            or source.get('status') != 'fresh' or (source.get('quote') or {}).get('status') != 'fresh'):
+        return {}
+    return {'buy_cost_pct': round(100 * cost / gross, 4),
+            'free_cash_pct': round(100 * max(0., cash - cost) / gross, 4)}
+
+
+def immediate_entry_price(advice):
+    """Validated entry bands use their upper bound as the at_or_below price."""
+    reference = number(advice.get('price_cny')) or 0
+    quote = number(advice.get('input_buy_quote_cny')) or 0
+    return reference if advice.get('price_condition') == 'at_or_below' else max(reference, quote)
+
+
 def effect(source,price,action=None,grams=0):
     """Same net-liquidation basis at both prices; no second subtraction of sale fees."""
     current=quote_price(source);price=number(price);cash=number(source.get('cash_cny'))
@@ -196,9 +215,7 @@ def buy_sizing(advice):
     result = []
     immediate_grams = immediate_cost = 0.
     if advice.get('action') == 'buy' and (grams := number(advice.get('grams'))):
-        reference = number(advice.get('price_cny')) or 0
-        quote = number(advice.get('input_buy_quote_cny')) or 0
-        entry = reference if advice.get('price_condition') == 'at_or_below' else max(reference, quote)
+        entry = immediate_entry_price(advice)
         if entry:
             case = advice.get('immediate_buy_case') or {}
             exit_price = number(case.get('risk_exit_cny'))

@@ -76,6 +76,11 @@ defineProps({
         }}，仅针对已确认的持仓。
       </div>
       <div v-if="path.coverage.additional_buy_grams > 0">
+        <div v-if="path.coverage.buy_first_committed_pct != null">
+          若买入先于卖出成交，现仓市值和买入金额合计占分析时总资产
+          {{ num(path.coverage.buy_first_committed_pct) }}%，预计余现金
+          {{ num(path.coverage.cash_after_all_buys_cny) }} 元。
+        </div>
         若全部新增买入成交，持仓约
         {{
           quantity(path.coverage.after_all_buys_grams)

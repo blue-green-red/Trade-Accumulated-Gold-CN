@@ -77,7 +77,7 @@ class LiveAdvice(BaseModel):
     immediate_buy_case:Optional[ImmediateBuyCase]=Field(default=None,description='即时buy必填；其余填null。价位依据写入reassessment')
     entry_band:Optional[EntryBand]=Field(default=None,description='即时buy的授权买入区间和最低费后空间；其余填null')
     valid_for_minutes:Optional[int]=Field(default=None,ge=1,strict=True,description='通常填null，表示不按固定时间到期。仅有明确时间边界时填写距发布的正整数分钟数。')
-    reason:str=Field(max_length=1600,description='只写本轮动作与克重的取舍，比较同情景每克扣费空间和整仓影响；不复述余额、委托参数或价位推导。')
+    reason:str=Field(max_length=1600,description='用每克费后空间与整仓影响解释选量及多买一档的取舍，留现说明理由。省略余额、委托参数和价位推导。')
     risk_note:str=Field(max_length=800,description='一句说明会改变本轮建议的风险')
     reassessment:Optional[AdviceReassessment]=None
     position_path:Optional[PositionPath]=Field(default=None,description='新分析填写建仓与退出的关联；无有效账户时null，复用下跌情景，不重复算式')
@@ -111,7 +111,7 @@ class DailyLiveAdviceSet(LiveAdviceSet):
 
 ACCOUNT_HORIZON = "按日线制定波段策略，自选交易日数，机会少时可长期等待，风控可盘中执行。"
 
-ACCOUNT_INPUT_RULES="""- 核对各户报价、余额、持仓、卖费、挂单及风险预算；结合trade_lifecycle核对原计划起点、周期、已等待时间与成交变化，勿将异步余额、持仓拼成新净资产。
+ACCOUNT_INPUT_RULES="""- 核对各户报价、持仓、卖费、挂单和风险预算。cash_after_buy_orders_cny已扣待买，勿重复扣款或拼接异步余额与持仓。按trade_lifecycle核对起点、周期、等待与成交。
 - query_market_history自选范围：已完成的黄金9999日K推演波段，浙商当天分时核对执行；当前成交用本行双边价与费率。"""
 
 ACCOUNT_ENTRY_MANUAL = (
@@ -125,23 +125,23 @@ ACCOUNT_ENTRY_DESKTOP = (
 ACCOUNT_EXIT_MANUAL = "失效时明确人工减仓、退出或复评。"
 ACCOUNT_EXIT_DESKTOP = "失效价和减仓克重明确时提前挂止损单。同一批克重的止盈、止损均明确时优先用组合单。仍需信号时给复评，已越过触发价时按新价复评。"
 
-_ACCOUNT_STRATEGY_RULES="""1. 先处理失守、现仓与旧单；现金扣待买占用，风险合计现仓、待单、新仓及跳空。风险预算是承受上限，不是续持依据。
-2. 用日K、波动和驱动独立推导目标、交易日数与失效，观望也写price_basis。黄金9999目标同值视为浙商情景卖价，可推演采样外目标。沿用交易起点与已等待时间，周期可改，延长须有新依据，不逐轮重置。
-3. 同一基准、弱反弹、失效情景下比较不增、小增、大增的增量费后得失；现仓贡献与新增成本分开。退出后重入独立重定目标、买价与规模，补查旧数据不单独支持抬目标、追高或加量。
-4. {entry_rule}首笔、重入均可大仓，按机会和整仓损失定量；balanced均衡比较，wait在分歧时偏等待。加仓说明新增优势，弱反弹不回本不单独否决入场。
-5. 防踏空比较浅回调、突破和回踩。错过低位后回升，核清旧单，按新支撑独立评估新增仓失效价。现价或回踩更优就重定价，仍等深跌须给上行复评点。观望说明反证和错过空间。
-6. 以当前净卖出价值比较续持、部分与全部兑现；假设转弱或目标下调时重选实际退出价与克重，留旧单说明其优势。到价可兑现给限价卖单。{exit_rule}"""
+_ACCOUNT_STRATEGY_RULES="""1. 先处理失守、现仓与旧单。风险合计现仓、待单、新仓及跳空，预算仅作上限。比较剩余现金再投与等待的机会成本，给下笔克重及触发条件或留现理由，不强求用满。
+2. 用日K、波动和驱动独立推导目标、交易日数与失效，观望也写price_basis。黄金9999目标同值视为浙商情景卖价，可推演采样外目标。沿用原起点，延长须有新依据。
+3. 同一基准、弱反弹、失效情景下比较不增、小增、大增的增量费后得失。现仓贡献与新增成本分开。按机会和整仓损失定量，先独立选目标总仓位再拆单，已有小仓、历史克重和旧单不作上限。重入重估目标和价量，补查旧数据不单独支持追高或加量。
+4. {entry_rule}优势充分时首笔、重入均可大仓。balanced均衡比较，wait在分歧时偏等待。加仓说明新增优势，弱反弹不回本不单独否决入场。
+5. 防踏空比较浅回调、突破延续和趋势回踩。错过低位后核清旧单，按新支撑独立评估新增仓失效价，空间和风险支持时可提价、加量。仍等深跌须给上行复评点及理由。观望说明反证和错过空间。
+6. 以当前净卖出价值比较续持、部分与全部兑现。假设转弱或目标下调时重选退出价与克重。到价可兑现给限价卖单。{exit_rule}"""
 
 ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_MANUAL, exit_rule=ACCOUNT_EXIT_MANUAL)
 DESKTOP_ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_DESKTOP, exit_rule=ACCOUNT_EXIT_DESKTOP)
 
 ACCOUNT_OUTPUT_RULES="""- 只给启用账户提供建议。无输入填null，数据过期填wait。trade_horizon用交易日数；无交易路径填null，仍给市场预判。
 - 即时buy填写immediate_buy_case及entry_band。用区间上限核算费用、预算和风险，price_condition填none、price_cny填null。
-- 低位可提前挂买时用基准目标填写limit_buy_reviews及匹配的suggested_orders。否则给上涨或回调复评条件，超原买价上限按新双边重估。
+- 可提前挂买时用基准目标填写limit_buy_reviews及匹配的suggested_orders。上涨或回调复评条件填review_conditions，超原买价上限按新双边重估。
 - valid_for_minutes通常填null。目标、周期、规模变化在change_summary说明新增依据；退出取舍落实到订单或复评条件，留单说明为何更优。保护边界或假设失效可当天退出。"""
 
 DESKTOP_ORDER_OUTPUT_RULES = f"""- suggested_orders用于自动挂单，expires_at按京东1日；同批主动作hold或wait。支持{'、'.join(ORDER_LABELS)}，按价格和克重执行。
-- 每户待成交最多{MAX_PENDING_CONDITIONAL_ORDERS}笔，组合/部分成交各占一笔；组合两腿均占触发价，新旧单不得同价或重复占用现金、克重。
+- 每户待成交最多{MAX_PENDING_CONDITIONAL_ORDERS}笔，满额优先保留必要保护。组合/部分成交各占一笔，组合两腿均占触发价，新旧单不得同价或重复占用现金、克重。
 - limit_buy低于本行买价，匹配limit_buy_reviews的recommend价、量、截止及日线周期。limit_sell/take_profit高于卖价，stop_loss低于卖价，三者loss_price_cny=null。
 - take_profit_stop_loss须止损＜卖价＜止盈，loss_price_cny填止损，任一腿只卖同一份grams；止损引用同价且选sell的失效/风控情景。不同仓位退出价用exit_layers分配，未成交新增不算已有保护。
 - 每轮独立重估；收益、风险或仓位实质改善才撤换，噪声和显示精度差异不换单。换单用cancel引用确切order_key并填next_orders，不用replace；撤成刷新后由新分析重验，改价、量或退出范围在change_summary说明新依据。纯撤单next_orders=[]。即时买卖不自动执行。"""
@@ -235,9 +235,8 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
             elif source['cash_cny']<=0:warnings.append('当前确认现金为0，买入需先明确资金来源或卖出后再评估')
             elif value['grams'] and value['price_cny'] and value['grams']*value['price_cny']>source['cash_cny']+1e-8:warnings.append('建议数量按参考价估算超过本账户可用资金')
             elif ((free_cash:=value.get('input_participation_cash_cny')) is not None and value['grams']):
-                entry = value['price_cny'] or 0
-                if value['price_condition']!='at_or_below' and value['input_quote_status']=='fresh':
-                    entry=max(entry,price((source.get('quote') or {}).get('buy_price_cny')) or 0)
+                from .jd_live_risk import immediate_entry_price
+                entry = immediate_entry_price(value)
                 if entry and value['grams']*entry>free_cash+1e-8:
                     warnings.append('新增买入与待成交买单的预算合计超过本户可用资金')
         if value['action'] in ('buy','sell') and value['price_condition']!='none' and value['price_cny'] is None:warnings.append('价格条件缺少价格')
@@ -277,6 +276,10 @@ def save(conn,analyst,view_id,advice,inputs,now=None,invalidation_note=None,entr
         if require_entry_band:
             from .jd_live_entry_band import publication_check
             value['publication_entry']=publication_check(conn,bank,value,source,now)
+        # Include only orders that passed the final daily-horizon and entry checks.
+        if value.get('position_path') is not None:
+            from .jd_live_path import coverage
+            value['position_path']['coverage'] = coverage(value,source,now)
         value['buy_sizing_at_input']=buy_sizing(value)
         from .jd_live_buy_watch import set_watch
         if not bank_guard:

@@ -116,12 +116,43 @@ class LivePathTests(unittest.TestCase):
         c=v['position_path']['coverage']
         self.assertEqual(c['after_all_buys_grams'],15);self.assertEqual(c['suggested_protected_grams'],10)
         self.assertEqual(c['uncovered_after_buys_grams'],5)
+        self.assertEqual(c['cash_after_all_buys_cny'],15750)
+        self.assertEqual(c['buy_first_committed_pct'],round(12750/28500*100,4))
+        self.assertIn('44.74%',format_path(v))
         self.assertIn('保护不自动扩量',format_path(v))
 
     def test_lower_buy_within_valid_path_is_allowed_with_gap_ordering_note(self):
         r=self.candidate();v=self.saved(limit_buy_reviews=[r],suggested_orders=[self.value()['suggested_orders'][0],self.buy_order(r)])
         self.assertEqual(v['checks'],[]);self.assertIn('跳价同时触发',v['position_path']['execution_note'])
         self.assertEqual(v['position_path']['coverage']['after_all_buys_grams'],15)
+        self.assertEqual(v['position_path']['coverage']['cash_after_all_buys_cny'],15850)
+        self.assertEqual(v['position_path']['coverage']['buy_first_committed_pct'],round(12650/28500*100,4))
+
+    def test_cancel_does_not_release_cash_or_add_the_proposed_successor(self):
+        old={**self.pending_buy(830),'grams':8,'status':'partially_filled','filled_grams':3}
+        self.f.data['pending_orders'].update(records=[old],total_count=1)
+        self.f.data['pending_order_count']=1
+        self.f.snapshot()
+        v=self.saved(suggested_orders=[],position_path=path(target_position_pct=12),
+            order_management=[{'order_key':old['order_key'],'action':'cancel','reason':'核实后重定价。',
+                               'next_orders':[self.buy_order(self.candidate(835))]}])
+        c=v['position_path']['coverage']
+        self.assertEqual(c['after_all_buys_grams'],15)
+        self.assertEqual(c['cash_after_all_buys_cny'],15850)
+        self.assertEqual(c['buy_first_committed_pct'],round(12650/28500*100,4))
+        self.assertEqual(v['position_path']['target_position_pct'],12)
+
+    def test_daily_horizon_rejection_is_applied_before_counting_buy_commitments(self):
+        from monitor.jd_live_advice import save
+        r=self.candidate()
+        v=self.value(limit_buy_reviews=[r],suggested_orders=[self.buy_order(r)])
+        save(self.f.s.conn,'codex',1,{'zheshang':v},model_input(self.f.s.conn,fixtures.NOW),
+             fixtures.NOW,require_daily_horizon=True)
+        saved=self.f.latest()
+        self.assertTrue(saved['suggested_orders'][0]['checks'])
+        c=saved['position_path']['coverage']
+        self.assertEqual(c['after_all_buys_grams'],10)
+        self.assertNotIn('buy_first_committed_pct',c)
 
     def test_buy_at_or_below_exit_is_not_actionable_while_independent_protection_remains_visible(self):
         r=self.candidate(810)

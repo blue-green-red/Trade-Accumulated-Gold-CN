@@ -31,7 +31,9 @@ class LivePathBrowserTests(unittest.TestCase):
             try:
                 page=browser.new_page();page.clock.install();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
                 page.goto(url+'/#strategies/live/zheshang/advice')
+                page.get_by_text('研究依据、仓位与风险测算',exact=True).click()
                 area=page.locator('[data-position-path]')
+                expect(area).to_be_visible()
                 sizing=page.locator('[data-buy-sizing]')
                 expect(sizing).to_contain_text('建议 10.0000 克')
                 expect(sizing).to_contain_text('投入 8,750.00 元')
@@ -45,6 +47,8 @@ class LivePathBrowserTests(unittest.TestCase):
                 for text in ('100.0%','840.00','处理当前这批持仓','若全部新增买入成交','新增买入不会自动加入原止盈止损单','不能保证先买后卖或先卖后买'):
                     expect(area).to_contain_text(text)
                 expect(area).to_contain_text('30.0000 克');expect(area).to_contain_text('10.0000 克')
+                expect(area).to_contain_text('38.89%')
+                expect(area).to_contain_text('41,250.00 元')
                 for width in (360,390,1280):
                     page.set_viewport_size({'width':width,'height':900})
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
@@ -64,6 +68,8 @@ class LivePathBrowserTests(unittest.TestCase):
                 current_state(entry,account)
                 page.route('**/api/pages/strategies*',lambda route:route.fulfill(status=200,content_type='application/json',body=json.dumps(response)))
                 page.reload()
+                page.get_by_text('研究依据、仓位与风险测算',exact=True).click()
+                page.get_by_text('价格触发复评条件',exact=True).click()
                 expect(page.locator('[data-buy-sizing]')).to_contain_text('共买入 12.00 克')
                 expect(page.locator('[data-buy-sizing]')).to_contain_text('同一退出价的扣费净值变化')
                 extension=page.locator('.live-quote').filter(has_text='更早高位 892.00 元/克')

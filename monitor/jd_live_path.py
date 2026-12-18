@@ -82,11 +82,11 @@ def queued_exit_protection(conn, model, event_ids, now):
 
 
 class PositionPath(BaseModel):
-    target_position_pct:Optional[float]=Field(ge=0,le=100,allow_inf_nan=False,description='路径条件成立后的目标总仓位，非本轮成交量；可至满仓，未知null')
+    target_position_pct:Optional[float]=Field(ge=0,le=100,allow_inf_nan=False,description='路径成立后独立选择的目标总仓位百分比，可至满仓，未知null。勿按订单金额倒推。')
     boundary_scenario_index:Optional[int]=Field(ge=0,le=1,strict=True,description='引用有效且preferred_action=sell的risk_limit或thesis_invalidation的0起索引；仅有压力测试、入场观察或无退出边界填null')
     exit_scope:Literal['tranche','plan']=Field(description='边界终止当前这批仓位或整套建仓；均须成交后刷新重评，非自动续买')
     exit_layers:list[ExitLayer]=Field(default_factory=list,max_length=4,description='退出价不同按existing现仓/new新增列克重和情景索引，新增含推荐保留买单的未成交量。相同填[]')
-    continuation:str=Field(min_length=1,max_length=1200,description='写后续上涨/回调的可核验条件、动作、保留仓位与退出范围，有明确时限才写截止。省去本轮理由和算式，完整句收尾。')
+    continuation:str=Field(min_length=1,max_length=1200,description='写上涨/回调时下一笔克重与触发条件，继续留现写改变决定的依据。说明保留仓位和退出范围，有明确时限才写截止。完整句收尾。')
 
 
 def remaining(order):
@@ -101,23 +101,38 @@ def pending_orders(source,now):
 
 
 def coverage(value,source,now):
+    from .jd_live_risk import buy_allocation, immediate_entry_price
+    from .jd_live_semantics import blocking_checks
+    from .participation_review import pending_buy_exposure
+
     orders=source.get('pending_orders') or {};pending=pending_orders(source,now)
     complete=source.get('status')=='fresh' and orders.get('status')=='fresh' and orders.get('complete') is True
     protect=[o for o in pending if o.get('kind') in ('stop_loss','take_profit_stop_loss')]
     if any(o.get('expires_at') and (stamp(o['expires_at']) is None or stamp(o['expires_at'])<=now) for o in pending):complete=False
     amounts=[remaining(o) for o in protect]
     protected=sum(amounts) if complete and all(g is not None for g in amounts) else None
-    drafts=[o for o in value.get('suggested_orders',[]) if not o.get('checks')]
+    blocked = bool(blocking_checks(value))
+    drafts=[o for o in value.get('suggested_orders',[]) if not blocked and not o.get('checks')]
     proposed=sum(o['grams'] for o in drafts if o['kind'] in ('stop_loss','take_profit_stop_loss'))
-    buy_quantities=[remaining(o) for o in pending if o.get('action')=='buy']
-    immediate=number(value.get('grams')) if value['action']=='buy' else 0
-    added=(immediate+sum(buy_quantities)+sum(o['grams'] for o in drafts if o['kind']=='limit_buy')) if (
-        complete and immediate is not None and all(g is not None for g in buy_quantities)) else None
+    # A cancellation request does not release the old buy. Its successor needs a new snapshot.
+    reserved = pending_buy_exposure(source) if complete else None
+    buys = [o for o in drafts if o['kind']=='limit_buy']
+    immediate=number(value.get('grams')) if value['action']=='buy' and not blocked else 0
+    added=(immediate+reserved['grams']+sum(o['grams'] for o in buys)) if (
+        reserved is not None and immediate is not None) else None
     holding=number(source.get('total_grams'))
     after=holding+added if holding is not None and added is not None else None
-    return {'input_grams':holding,'confirmed_protected_grams':protected,'suggested_protected_grams':proposed,
+    result = {'input_grams':holding,'confirmed_protected_grams':protected,'suggested_protected_grams':proposed,
             'after_all_buys_grams':after,'additional_buy_grams':added,
             'uncovered_after_buys_grams':max(0,after-protected-proposed) if after is not None and protected is not None else None}
+    if added and after is not None:
+        entry = immediate_entry_price(value) if immediate else 0
+        if not immediate or entry:
+            cost = reserved['cost_cny'] + immediate * entry + sum(o['grams'] * o['price_cny'] for o in buys)
+            if allocation := buy_allocation(source, cost):
+                result['buy_first_committed_pct'] = round(100 - allocation['free_cash_pct'], 4)
+                result['cash_after_all_buys_cny'] = round(max(0., source['cash_cny'] - cost), 2)
+    return result
 
 
 def validate(value,source,now,require=False):
@@ -224,7 +239,6 @@ def validate(value,source,now,require=False):
     if checks:
         for order in value.get('suggested_orders',[]):
             if order['kind']=='limit_buy':local(order,'建仓路径未通过校验，暂停独立预挂买入','条件单建议：')
-    path['coverage']=coverage(value,source,now)
     if any(o['kind']=='limit_buy' and not o.get('checks') for o in value.get('suggested_orders',[])) and protections:
         path['execution_note']+='买价高于退出价也可能因跳价同时触发，预挂前须人工核对并接受该限制。'
     return warnings
@@ -246,6 +260,8 @@ def format_path(value):
     if c.get('confirmed_protected_grams') is not None:
         lines.append(f"分析时已挂组合保护{c['confirmed_protected_grams']:g}克；新挂建议{c.get('suggested_protected_grams',0):g}克，仅针对确认现仓。")
     if c.get('additional_buy_grams') and c.get('after_all_buys_grams') is not None:
+        if c.get('buy_first_committed_pct') is not None:
+            lines.append(f"若买入先全部成交，现仓市值与买入金额合计占分析时总资产{c['buy_first_committed_pct']:.2f}%，余现金{c['cash_after_all_buys_cny']:,.2f}元。")
         lines.append(f"若全部新增买入成交，持仓约{c['after_all_buys_grams']:g}克；保护不自动扩量，须按新快照重评。")
     return '\n'.join(lines)
 

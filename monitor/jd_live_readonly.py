@@ -473,10 +473,13 @@ def model_input(conn,now=None):
                 values[row['bank']]['new_buy_break_even_sell_cny']=round(buy/(1-fee),2)
             # Reserve against the full pending-order list before shortening the model input.
             if buy and (free_cash:=bank_cash(row)) is not None:
+                from .jd_live_risk import buy_allocation
+                pending = pending_buy_exposure(row)
                 values[row['bank']]['new_buy_capacity_at_input']={
                     'cash_after_buy_orders_cny':free_cash,
                     'cash_limited_grams':math.floor(free_cash*100/buy)/100,
-                    'pending_buy_exposure':pending_buy_exposure(row),
+                    'pending_buy_exposure':pending,
+                    **(buy_allocation(row, pending['cost_cny']) if pending else {}),
                 }
         active_links={i for o in row['order_history'] if o['status'] in ('pending','partially_filled') for i in o.get('advice_links',{}).values()}
         previous=[];counts={}

@@ -86,6 +86,7 @@ class LiveAccountTests(unittest.TestCase):
         account=inputs['accounts']['zheshang']
         self.assertEqual(len(account['pending_orders']['records']),5)
         self.assertEqual(account['new_buy_capacity_at_input'],{'cash_after_buy_orders_cny':5400,'cash_limited_grams':6.35,
+            'buy_cost_pct':round(9600/25625*100,4),'free_cash_pct':round(5400/25625*100,4),
             'pending_buy_exposure':{'grams':12,'cost_cny':9600}})
         save(self.c,'codex',1,{'zheshang':{**advice(),'action':'buy','grams':6.36,
              'price_cny':849,'price_condition':'reference'}},inputs,NOW)
@@ -103,6 +104,27 @@ class LiveAccountTests(unittest.TestCase):
         data['pending_orders']['complete']=False
         record_success(self.c,'zheshang',data,NOW.isoformat())
         self.assertNotIn('new_buy_capacity_at_input',model_input(self.c,NOW)['accounts']['zheshang'])
+
+    def test_live_prompt_splits_current_gold_pending_buys_and_unreserved_cash_once(self):
+        from monitor.ai_inputs import compact_context, without_live_horizon_anchors
+        data=parse_account('zheshang',payload())
+        pending={'order_key':'b'*24,'action':'buy','kind':'limit_buy','status':'partially_filled',
+                 'grams':5,'filled_grams':2,'price_cny':750}
+        sell={'order_key':'c'*24,'action':'sell','kind':'limit_sell','status':'pending','grams':4,'price_cny':830}
+        data.update(cash_cny=15000,cash_source='jd_electronic_account_api',
+                    quote={'buy_price_cny':801,'sell_price_cny':800,'quoted_at':NOW.isoformat()},
+                    coverage={'pending_orders':'available'},component_times={'pending_orders':NOW.isoformat()},
+                    pending_order_count=2,pending_orders={'records':[pending,sell],'total_count':2,'complete':True})
+        def inputs():
+            record_success(self.c,'zheshang',data,NOW.isoformat())
+            ctx=compact_context({'live_readonly_accounts':model_input(self.c,NOW)})
+            return without_live_horizon_anchors(ctx)['live_readonly_accounts']['accounts']['zheshang']
+        account=inputs()
+        budget=account['new_buy_capacity_at_input']
+        self.assertEqual((account['position_pct'],budget['buy_cost_pct'],budget['free_cash_pct']),(40,9,51))
+        self.assertEqual(budget['cash_after_buy_orders_cny'],12750)
+        pending['filled_grams']=None
+        self.assertNotIn('new_buy_capacity_at_input',inputs())
 
     def test_advice_expiry_account_revision_and_model_switch(self):
         data=parse_account('zheshang',payload());record_success(self.c,'zheshang',data,NOW.isoformat())
@@ -216,7 +238,8 @@ class LiveDashboardTests(unittest.TestCase):
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     root=f'http://127.0.0.1:{server.server_port}/'
                     page.goto(root+'#strategies/live')
-                    page.get_by_role('heading',name='浙商积存金',exact=True).wait_for()
+                    page.locator('#panel-strategies[data-page-ready="true"]').wait_for()
+                    self.assertEqual(page.get_by_role('combobox',name='切换银行').input_value(),'zheshang')
                     text=page.locator('#panel-strategies').inner_text()
                     self.assertIn('12.5000 克',text);self.assertNotIn('private-account',text)
                     self.assertNotIn('模拟账户',page.locator('body').inner_text())
@@ -225,9 +248,10 @@ class LiveDashboardTests(unittest.TestCase):
                     self.assertEqual(response.value.status,202)
                     self.assertEqual(f.m.store.get_state('jd_live_refresh')['status'],'queued')
                     page.goto(root+'#strategies/simulation')
-                    page.get_by_role('heading',name='浙商积存金',exact=True).wait_for()
+                    page.wait_for_url('**/#strategies/live/zheshang/holdings')
                     self.assertNotIn('模拟账户',page.locator('body').inner_text())
                     page.goto(root+'#strategies/live/zheshang/advice')
+                    page.get_by_text('研究依据、仓位与风险测算',exact=True).click()
                     page.locator('[data-advice-basis]').wait_for()
                     text=page.locator('#panel-strategies').inner_text()
                     self.assertIn('关键依据',text)
@@ -235,11 +259,11 @@ class LiveDashboardTests(unittest.TestCase):
                     self.assertEqual(page.locator('[data-limit-buy-review]').count(),0)
                     self.assertEqual(page.locator('details').filter(has_text='查看依据与风险').count(),0)
                     page.goto(root+'#overview')
-                    page.get_by_role('heading',name='模型运行',exact=True).wait_for()
+                    page.get_by_role('heading',name='最新 AI 结论',exact=True).wait_for()
                     self.assertNotIn('模拟成绩',page.locator('body').inner_text())
                     self.assertNotIn('成绩对比',page.locator('body').inner_text())
                     page.goto(root+'#notifications/settings')
-                    page.get_by_text('真实账户建议 · 人工执行',exact=True).wait_for()
+                    page.get_by_text('真实账户建议',exact=True).wait_for()
                     self.assertNotIn('模拟盘',page.locator('body').inner_text())
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
                     self.assertEqual(errors,[])

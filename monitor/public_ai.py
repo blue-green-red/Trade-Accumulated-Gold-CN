@@ -294,6 +294,12 @@ def privacy_ok(content, context):
         if percentages and any(abs(n) in percentages and abs(n) not in public_numbers
                                for n in private_values_at_fields(private, {'net_return_pct', 'bank_buy_pct'}) if n):
             return False
+        # Fractional allocation figures can identify a real account. Whole percentages
+        # (especially 0% and 100%) also occur in ordinary public position scenarios.
+        if percentages and any(n in percentages and n not in public_numbers
+                               for n in private_values_at_fields(private, {'buy_cost_pct', 'free_cash_pct'})
+                               if not n.is_integer()):
+            return False
         for key, account in private.get("accounts", {}).items():
             if str(key) in text or any(str(account.get(k, "")) in text for k in ("key", "revision") if len(str(account.get(k, ""))) >= 8):
                 return False
