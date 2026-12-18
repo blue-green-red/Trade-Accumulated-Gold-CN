@@ -384,6 +384,93 @@ class StructuredAdviceTests(unittest.TestCase):
         renewed, = self.expiring_orders(at)
         self.assertNotEqual(renewed['id'], event['id'])
 
+    def expired_buy(self):
+        self.order.update(kind='limit_buy', action='buy', price_condition='at_or_below',
+                          expires_at=NOW.isoformat(), expires_at_precision='second')
+        self.fresh_at(NOW)
+        self.saved(self.value(valid_for_minutes=None))
+
+    def quote_review(self, seconds, buy, sell=855.):
+        at = NOW + timedelta(seconds=seconds)
+        self.price(sell, seconds, buy)
+        self.data['component_times']['pending_orders'] = at.isoformat()
+        record_success(self.s.conn,'zheshang',self.data,at.isoformat())
+        request_reviews(self.s, at)
+        return self.expiring_orders(at)
+
+    def test_post_expiry_recovery_survives_order_removal_and_is_covered_once(self):
+        self.expired_buy()
+        self.assertEqual(self.quote_review(60, 849), [])
+        self.assertEqual(self.quote_review(120, 851), [])
+        event, = self.quote_review(180, 852)
+        self.assertIn('触价回升', event['reason'])
+        self.assertIn('recovery:', event['id'])
+        self.data['pending_orders'].update(records=[], total_count=0)
+        self.data['pending_order_count'] = 0
+        self.assertEqual(self.quote_review(240, 853), [event])
+        now = NOW + timedelta(seconds=240)
+        source = model_input(self.s.conn,now)['accounts']['zheshang']
+        facts = source['previous_advice'][0]['strategy_review']['post_expiry_buy_recovery']
+        self.assertEqual(facts['touch_buy_cny'], 849)
+        self.assertEqual(facts['above_limit_samples'], 3)
+        self.assertFalse(facts['still_listed'])
+        self.assertEqual(facts['rebound_pct'], round(400/849, 3))
+        self.assertIsNone(self.s.get_state('jd_desktop_review'))
+        self.cover()
+        self.saved(self.value(order_management=[]),now)
+        self.s.conn.close()
+        self.s = Store(self.path)
+        self.assertEqual(self.quote_review(300, 854), [])
+        self.assertEqual(self.quote_review(360, 849), [])
+        self.assertEqual(self.quote_review(420, 851), [])
+        self.assertEqual(self.quote_review(480, 852), [])
+
+    def test_recovery_needs_buy_side_touch_after_deadline_and_continuous_samples(self):
+        self.expired_buy()
+        self.assertEqual(self.quote_review(0, 849), [])
+        self.assertEqual(self.quote_review(60, 851, sell=849), [])
+        self.assertEqual(self.quote_review(120, 852), [])
+        self.assertEqual(self.quote_review(180, 850), [])
+        self.assertEqual(self.quote_review(370, 851), [])
+        self.assertEqual(self.quote_review(430, 852), [])
+        self.assertEqual(self.quote_review(490, 850), [])
+        self.assertEqual(self.quote_review(550, 851), [])
+        self.assertEqual(len(self.quote_review(610, 852)), 1)
+        self.assertEqual(self.quote_review(670, 849), [])
+
+    def test_minute_precision_excludes_touches_during_last_displayed_minute(self):
+        deadline = NOW.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        self.order.update(kind='limit_buy', action='buy', price_condition='at_or_below',
+                          expires_at=deadline.isoformat(), expires_at_precision='minute')
+        self.fresh_at(NOW)
+        self.saved(self.value(valid_for_minutes=None))
+        offset = (deadline-NOW).total_seconds()
+        self.assertEqual(self.quote_review(offset+59, 849), [])
+        self.assertEqual(self.quote_review(offset+60, 851), [])
+        self.assertEqual(self.quote_review(offset+120, 852), [])
+        self.assertEqual(self.quote_review(offset+180, 850), [])
+        self.assertEqual(self.quote_review(offset+240, 851), [])
+        self.assertEqual(len(self.quote_review(offset+300, 852)), 1)
+
+    def test_recovery_pruned_for_fill_new_buy_or_incomplete_snapshot(self):
+        self.expired_buy()
+        self.quote_review(60, 849)
+        self.quote_review(120, 851)
+        self.assertEqual(len(self.quote_review(180, 852)), 1)
+        original = copy.deepcopy(self.data)
+        for change in ('grams','trade','renewed','another','partial','incomplete'):
+            with self.subTest(change=change):
+                self.data = copy.deepcopy(original)
+                pending = self.data['pending_orders']
+                order = pending['records'][0]
+                if change == 'grams': self.data['total_grams'] += 5
+                if change == 'trade': self.data['recent_trade'] = {'trade_id':'new-fill'}
+                if change == 'renewed': order['expires_at'] = (NOW+timedelta(days=1)).isoformat()
+                if change == 'another': order['order_key'] = 'c'*24
+                if change == 'partial': order.update(status='partially_filled',filled_grams=1)
+                if change == 'incomplete': pending['complete'] = False
+                self.assertEqual(self.quote_review(240, 853), [])
+
     def test_two_due_orders_share_review_and_removed_or_expired_orders_are_pruned(self):
         deadline = NOW + timedelta(seconds=90)
         self.order.update(expires_at=deadline.isoformat(), kind='take_profit_stop_loss', loss_price_cny=795.)

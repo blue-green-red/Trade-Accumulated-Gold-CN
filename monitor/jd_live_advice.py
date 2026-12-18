@@ -120,7 +120,7 @@ ACCOUNT_ENTRY_MANUAL = (
 )
 ACCOUNT_ENTRY_DESKTOP = (
     "participate账户日线逻辑成立、基准费后为正、退出及整仓风险可控即可参与，不必等趋势完全确认。"
-    "浅回调价本身成立时优先限价，即使现价也值得买；仅适合现价则给即时买入。依赖企稳等信号时才给复评条件。"
+    "现价有优势给即时买入，浅回调更优给限价，依赖信号才给复评。"
 )
 ACCOUNT_EXIT_MANUAL = "失效时明确人工减仓、退出或复评。"
 ACCOUNT_EXIT_DESKTOP = "失效价和减仓克重明确时提前挂止损单。同一批克重的止盈、止损均明确时优先用组合单。仍需信号时给复评，已越过触发价时按新价复评。"
@@ -129,7 +129,8 @@ _ACCOUNT_STRATEGY_RULES="""1. 先处理失守、现仓与旧单；现金扣待�
 2. 用日K、波动和驱动独立推导目标、交易日数与失效，观望也写price_basis。黄金9999目标同值视为浙商情景卖价，可推演采样外目标。沿用交易起点与已等待时间，周期可改，延长须有新依据，不逐轮重置。
 3. 同一基准、弱反弹、失效情景下比较不增、小增、大增的增量费后得失；现仓贡献与新增成本分开。退出后重入独立重定目标、买价与规模，补查旧数据不单独支持抬目标、追高或加量。
 4. {entry_rule}首笔、重入均可大仓，按机会和整仓损失定量；balanced均衡比较，wait在分歧时偏等待。加仓说明新增优势，弱反弹不回本不单独否决入场。
-5. 防踏空比较浅回调、突破和回踩；观望说明反证和错过空间。以当前净卖出价值比较续持、部分与全部兑现；假设转弱或目标下调时重选实际退出价与克重，留旧单说明其优势。到价可兑现给限价卖单。{exit_rule}"""
+5. 防踏空比较浅回调、突破和回踩。错过低位后回升，核清旧单，按新支撑独立评估新增仓失效价。现价或回踩更优就重定价，仍等深跌须给上行复评点。观望说明反证和错过空间。
+6. 以当前净卖出价值比较续持、部分与全部兑现；假设转弱或目标下调时重选实际退出价与克重，留旧单说明其优势。到价可兑现给限价卖单。{exit_rule}"""
 
 ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_MANUAL, exit_rule=ACCOUNT_EXIT_MANUAL)
 DESKTOP_ACCOUNT_STRATEGY_RULES = _ACCOUNT_STRATEGY_RULES.format(entry_rule=ACCOUNT_ENTRY_DESKTOP, exit_rule=ACCOUNT_EXIT_DESKTOP)
