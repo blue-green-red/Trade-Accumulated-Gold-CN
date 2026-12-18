@@ -11,7 +11,7 @@ import {
   currentModelControls,
 } from "../../features/analysis/models.js";
 import Card from "../../components/Card.vue";
-import { navigate, selectView } from "../../composables/dashboard";
+import { openAccount } from "../../composables/dashboard";
 import { rate, fmtTs, bias, actions, safeUrl } from "../../format";
 const props = defineProps({ data: Object });
 const analysts = computed(() =>
@@ -22,7 +22,7 @@ const PublicAdvicePreview = defineAsyncComponent(
   () => import("../../components/PublicAdvicePreview.vue"),
 );
 function live() {
-  selectView("strategies", "live");
+  openAccount("advice");
 }
 const emit = defineEmits(["ready"]);
 onMounted(() => emit("ready"));

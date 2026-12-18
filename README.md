@@ -17,7 +17,7 @@
 | 数据库 | `monitor/data/desktop/monitor.db` | 默认 `monitor/data/monitor.db` |
 | 安装指南 | [Windows 安装与运行](docs/windows.md) | [Linux 安装与部署](docs/linux.md) |
 
-Windows 自动挂撤条件单与即时买卖预填是两种互斥模式。自动挂撤可在[真实银行详情页开关](docs/windows.md#前端自动挂撤开关)，保存后由连接层应用并在重启后保留。关闭开关、关闭模型或退出程序都不会自动撤销京东已经接受的条件单。
+Windows 自动挂撤条件单与即时买卖预填是两种互斥模式。自动挂撤可在[账户 → 条件单](docs/windows.md#前端自动挂撤开关)中切换，保存后由连接层应用并在重启后保留。关闭开关、关闭模型或退出程序都不会自动撤销京东已经接受的条件单。
 
 ## 文档导航
 

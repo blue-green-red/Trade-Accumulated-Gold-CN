@@ -5,7 +5,7 @@ import { num, signed, fmtTs, executionStatus } from "../../format";
 const props = defineProps({ data: Object });
 
 import Chart from "../../components/Chart.vue";
-import { navigate, selectView } from "../../composables/dashboard";
+import { openAccount } from "../../composables/dashboard";
 const range = ref("daily");
 const quote = computed(
   () =>
@@ -21,7 +21,7 @@ const points = computed(() =>
     : props.data.prices?.[range.value] || [],
 );
 function live() {
-  selectView("strategies", "live");
+  openAccount();
 }
 
 const emit = defineEmits(["ready"]);

@@ -7,6 +7,8 @@ export const header = shallowRef(null);
 export const entries = new Map();
 let epoch = 0;
 export function entryFor(page = currentPage.value, view = pageView(page)) {
+  if (page === "strategies" && apiView(page, view) === "live-list")
+    view = "live";
   const key = page + ":" + view;
   if (!entries.has(key))
     entries.set(

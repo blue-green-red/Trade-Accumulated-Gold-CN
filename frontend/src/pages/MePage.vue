@@ -3,6 +3,7 @@ import { automationState } from "../features/execution/presentation.js";
 import Card from "../components/Card.vue";
 import {
   navigate,
+  openAccount,
   selectView,
   theme,
   setTheme,
@@ -21,7 +22,7 @@ defineProps({ data: Object });
       ><div class="menu-list">
         <button
           v-if="data.desktop_auto_orders_control"
-          @click="selectView('strategies', 'live')"
+          @click="openAccount('orders')"
         >
           <span
             >自动挂撤设置<span class="sub"
@@ -29,7 +30,7 @@ defineProps({ data: Object });
                 data.desktop_auto_orders_control.enabled ? "已开启" : "已关闭"
               }}
               · {{ automationState(data.desktop_auto_orders_control).label }} ·
-              在账户页管理</span
+              在条件单页管理</span
             ></span
           ><span>›</span>
         </button>

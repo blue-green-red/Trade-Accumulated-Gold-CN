@@ -5,9 +5,8 @@ import TradeRecord from "../components/TradeRecord.vue";
 import {
   historyFilters as filter,
   currentPage,
-  navigate,
+  openAccount,
   entryFor,
-  selectView,
   restoreScroll,
   refreshSignal,
   dataEpoch,
@@ -108,7 +107,7 @@ watch(dataEpoch, () => {
   if (currentPage.value === "records") nextTick(() => load(false, true));
 });
 function live() {
-  selectView("strategies", "live");
+  openAccount("advice");
 }
 </script>
 <template>

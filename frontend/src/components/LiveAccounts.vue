@@ -78,7 +78,10 @@ const orderDataNote = (a) =>
           }}</span>
         </header>
         <div class="live-bank-body">
-          <ExecutionStatus :execution="data.desktop_execution?.[a.bank]" />
+          <ExecutionStatus
+            v-if="section === 'orders'"
+            :execution="data.desktop_execution?.[a.bank]"
+          />
           <div
             v-if="
               data.desktop_prefill && ['holdings', 'advice'].includes(section)

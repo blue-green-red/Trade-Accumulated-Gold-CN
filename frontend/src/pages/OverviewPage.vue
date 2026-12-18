@@ -2,7 +2,12 @@
 import { computed } from "vue";
 import Card from "../components/Card.vue";
 import StatusBadge from "../shared/ui/StatusBadge.vue";
-import { openBank, selectView, navigate } from "../composables/dashboard.js";
+import {
+  openBank,
+  openAccount,
+  selectView,
+  navigate,
+} from "../composables/dashboard.js";
 import { accountTotals, latestAdvice } from "../features/accounts/summary.js";
 import {
   executionHeading,
@@ -36,6 +41,7 @@ const executions = computed(() =>
   Object.entries(props.data.desktop_execution || {}),
 );
 const bank = computed(() => latest.value?.bank || rows.value[0]?.bank);
+const executionBank = computed(() => executions.value[0]?.[0] || bank.value);
 const quoteAccount = computed(() =>
   rows.value.find((a) => a.connected && a.quote?.status === "fresh"),
 );
@@ -52,9 +58,7 @@ const quote = computed(() => quoteAccount.value?.quote);
         <div class="eyebrow">账户与执行</div>
         <h1>总览</h1>
       </div>
-      <button class="btn-secondary" @click="selectView('strategies', 'live')">
-        查看账户 →
-      </button>
+      <button class="btn-secondary" @click="openAccount()">查看账户 →</button>
     </div>
     <div class="quote-strip">
       <span class="status-dot"></span
@@ -82,7 +86,12 @@ const quote = computed(() => quoteAccount.value?.quote);
     </div>
     <div class="overview-focus-grid">
       <Card title="账户盈亏" class="focus-card"
-        ><div
+        ><template #action
+          ><button class="link-btn" @click="openAccount()">
+            持仓明细 →
+          </button></template
+        >
+        <div
           class="focus-value"
           :class="
             totals.pnl < 0
@@ -99,7 +108,12 @@ const quote = computed(() => quoteAccount.value?.quote);
         </div></Card
       >
       <Card title="当前持仓" class="focus-card"
-        ><div class="focus-value">{{ quantity(totals.grams) }}</div>
+        ><template #action
+          ><button class="link-btn" @click="openAccount()">
+            持仓明细 →
+          </button></template
+        >
+        <div class="focus-value">{{ quantity(totals.grams) }}</div>
         <div class="sub">
           可卖 {{ quantity(totals.sellable) }} · {{ totals.pendingLabel }}
         </div></Card
@@ -137,9 +151,9 @@ const quote = computed(() => quoteAccount.value?.quote);
       <Card title="挂撤执行结果" class="focus-card"
         ><template #action
           ><button
-            v-if="bank"
+            v-if="executionBank"
             class="link-btn"
-            @click="openBank(bank, 'orders')"
+            @click="openBank(executionBank, 'orders')"
           >
             查看 →
           </button></template
@@ -200,3 +214,23 @@ const quote = computed(() => quoteAccount.value?.quote);
     </details>
   </section>
 </template>
+<style scoped>
+.focus-card {
+  position: relative;
+}
+.focus-card .link-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+@media (max-width: 700px) {
+  .focus-card :deep(.card-head) {
+    position: static;
+    padding-right: 0;
+  }
+  .focus-card :deep(.card-head > .link-btn) {
+    position: static;
+    margin: -10px 0 -10px auto;
+  }
+}
+</style>

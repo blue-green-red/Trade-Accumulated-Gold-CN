@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, shallowRef } from "vue";
 export const tabs = [
   ["overview", "总览"],
   ["market", "行情"],
@@ -33,7 +33,12 @@ export const marketViews = [
   ["calendar", "经济日历"],
   ["reference", "市场参考"],
 ];
-export const accountViews = [["live", "真实账户"]];
+export const accountViews = [
+  ["holdings", "持仓"],
+  ["advice", "AI 建议"],
+  ["orders", "条件单"],
+  ["records", "交易记录"],
+];
 export const aiViews = [
   ["research", "最新研究"],
   ["control", "模型控制"],
@@ -47,7 +52,9 @@ const pick = (choices, value, fallback) =>
   choices.some(([key]) => key === value) ? value : fallback;
 const validAccountView = (v) =>
   ["auto", "live"].includes(v) ||
-  /^live\/(zheshang|minsheng)\/(holdings|advice|orders|records)$/.test(v || "")
+  /^live\/(?:(zheshang|minsheng)\/)?(holdings|advice|orders|records)$/.test(
+    v || "",
+  )
     ? v
     : "auto";
 const parseHash = () => {
@@ -69,6 +76,14 @@ export const accountView = ref(
     initial[0] === "strategies" ? initial.slice(1).join("/") || "auto" : "auto",
   ),
 );
+export const accountBank = computed(() => {
+  const parts = accountView.value.split("/");
+  return parts.length === 3 ? parts[1] : null;
+});
+export const accountSection = computed(() =>
+  pick(accountViews, accountView.value.split("/").at(-1), "holdings"),
+);
+export const accountOrigin = shallowRef(history.state?.accountOrigin || null);
 export const marketView = ref(
   pick(marketViews, initial[0] === "market" ? initial[1] : null, "prices"),
 );
@@ -104,10 +119,11 @@ export const pageView = (page) =>
           : page === "notifications"
             ? notificationView.value
             : "auto";
-export const apiView = (page, view) =>
-  page === "strategies" && ["auto", "live", "simulation"].includes(view)
-    ? view + "-list"
-    : view;
+export function apiView(page, view) {
+  if (page !== "strategies") return view;
+  if (view === "simulation") return "simulation-list";
+  return view.split("/").length < 3 ? "live-list" : view;
+}
 export function scrollPosition(page, view = pageView(page)) {
   return page === "market"
     ? marketScroll.get(view) || 0
@@ -136,9 +152,21 @@ function routeHash() {
       : "")
   );
 }
-function rememberRoute() {
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+if (!location.hash) history.replaceState(null, "", routeHash());
+function rememberRoute(previousPage) {
   preference.set("gold-tab", currentPage.value);
-  history.replaceState(null, "", routeHash());
+  const hash = routeHash();
+  if (location.hash === hash) return;
+  const origin =
+    previousPage === "strategies"
+      ? accountOrigin.value
+      : { page: previousPage, steps: 0 };
+  accountOrigin.value =
+    currentPage.value === "strategies" && origin
+      ? { page: origin.page, steps: origin.steps + 1 }
+      : null;
+  history.pushState({ accountOrigin: accountOrigin.value }, "", hash);
 }
 export function selectView(page, view) {
   saveScroll();
@@ -147,14 +175,31 @@ export function selectView(page, view) {
   else if (page === "ai") aiView.value = pick(aiViews, view, "research");
   else if (page === "notifications")
     notificationView.value = pick(notificationViews, view, "settings");
-  const changed = currentPage.value !== page;
+  const previousPage = currentPage.value;
   currentPage.value = validPage(page);
-  rememberRoute();
-  if (changed) window.scrollTo({ top: 0 });
+  rememberRoute(previousPage);
+  if (page === "strategies") scrolls.delete(page + ":" + accountView.value);
+  if (previousPage !== page || page === "strategies")
+    window.scrollTo({ top: 0 });
 }
 export const selectMarketView = (view) => selectView("market", view);
 export const openBank = (bank, section = "holdings") =>
   selectView("strategies", "live/" + bank + "/" + section);
+export function openAccount(section = "holdings") {
+  if (accountBank.value) openBank(accountBank.value, section);
+  else selectView("strategies", "live/" + section);
+}
+// Resolve an account shortcut without adding an intermediate entry to Back.
+export function resolveAccount(bank) {
+  if (currentPage.value !== "strategies" || accountBank.value) return;
+  const view = validAccountView(`live/${bank}/${accountSection.value}`);
+  if (view === "auto") return;
+  accountView.value = view;
+  history.replaceState(history.state, "", routeHash());
+}
+export function returnFromAccount() {
+  if (accountOrigin.value) history.go(-accountOrigin.value.steps);
+}
 export const openPortfolio = (key) =>
   selectView("strategies", "simulation/" + key);
 window.addEventListener("hashchange", () => {
@@ -162,6 +207,8 @@ window.addEventListener("hashchange", () => {
   const route = parseHash(),
     page = validPage(route[0]);
   currentPage.value = page;
+  preference.set("gold-tab", page);
+  accountOrigin.value = history.state?.accountOrigin || null;
   if (page === "market")
     marketView.value = pick(marketViews, route[1], "prices");
   if (page === "strategies")
@@ -187,9 +234,11 @@ export const historyFilters = reactive({
   days: "all",
 });
 export function navigate(page, filters) {
+  if (page === "strategies") return openAccount();
   saveScroll();
   if (filters) Object.assign(historyFilters, filters);
+  const previousPage = currentPage.value;
   currentPage.value = validPage(page);
-  rememberRoute();
+  rememberRoute(previousPage);
   window.scrollTo({ top: 0 });
 }

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 globalThis.location = { hash: "#overview" };
 globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-globalThis.history = { replaceState: () => {} };
+globalThis.history = { replaceState: () => {}, pushState: () => {} };
 globalThis.window = { addEventListener: () => {}, scrollTo: () => {} };
 const {
   entryFor,
@@ -286,7 +286,7 @@ test("market navigation retains a separate scroll position for each view", () =>
   marketView.value = "news";
   globalThis.window.scrollY = 420;
   const hashes = [];
-  globalThis.history.replaceState = (_s, _t, h) => hashes.push(h);
+  globalThis.history.pushState = (_s, _t, h) => hashes.push(h);
   selectMarketView("calendar");
   assert.equal(marketScroll.get("news"), 420);
   globalThis.window.scrollY = 260;

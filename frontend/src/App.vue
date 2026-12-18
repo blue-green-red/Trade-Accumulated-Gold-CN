@@ -1,6 +1,7 @@
 <script setup>
 import {
   computed,
+  ref,
   defineAsyncComponent,
   onMounted,
   onUnmounted,
@@ -24,8 +25,7 @@ import {
   theme,
   setTheme,
   restoreScroll,
-  openBank,
-  selectView,
+  openAccount,
 } from "./composables/dashboard";
 import { automationState } from "./features/execution/presentation.js";
 import Icon from "./components/Icon.vue";
@@ -87,11 +87,19 @@ const updated = computed(() =>
         ? "行情 " + fmtTime(header.value.snapshot.ts)
         : "点击刷新",
 );
-let timer, clockTimer;
+const appHeader = ref(null);
+let timer, clockTimer, headerSize;
 function visible() {
   if (!document.hidden) loadPage(currentPage.value, { force: true });
 }
 onMounted(() => {
+  headerSize = new ResizeObserver(() => {
+    document.documentElement.style.setProperty(
+      "--app-header-height",
+      appHeader.value.offsetHeight + "px",
+    );
+  });
+  headerSize.observe(appHeader.value);
   timer = setInterval(visible, 60000);
   clockTimer = setInterval(() => {
     if (!document.hidden) clock.value = Date.now();
@@ -100,6 +108,7 @@ onMounted(() => {
   darkMedia.addEventListener("change", applyTheme);
 });
 onUnmounted(() => {
+  headerSize.disconnect();
   clearInterval(timer);
   clearInterval(clockTimer);
   document.removeEventListener("visibilitychange", visible);
@@ -128,7 +137,7 @@ onUnmounted(() => {
       <span class="status-dot"></span>真实账户 · 独立核实
     </div>
   </aside>
-  <header class="app-header">
+  <header ref="appHeader" class="app-header">
     <div class="header-inner">
       <div class="logo">
         <i class="logo-mark"></i
@@ -197,19 +206,7 @@ onUnmounted(() => {
       ><span class="sub">{{
         automationState(header.desktop_auto_orders_control).label
       }}</span
-      ><button
-        class="link-btn"
-        @click="
-          header.live_account?.bank || header.live_readonly?.[0]?.bank
-            ? openBank(
-                header.live_account?.bank || header.live_readonly[0].bank,
-                'orders',
-              )
-            : selectView('strategies', 'live')
-        "
-      >
-        管理 →
-      </button>
+      ><button class="link-btn" @click="openAccount('orders')">管理 →</button>
     </div>
   </header>
   <main>
