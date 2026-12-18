@@ -118,6 +118,7 @@ class DesktopSnapshotTests(unittest.TestCase):
                 set_enabled_banks(store.conn, ["zheshang"])
                 reader = Mock()
                 grams = "1.0023"
+                reader.refresh_holdings.side_effect = lambda bank: float(grams)
                 reader.read.side_effect = lambda banks, at: {
                     "zheshang": parse_product(
                         ["持仓克重", grams, "成本均价(元/克)", "600", "浙商实时金价(元/克)", "610"],
@@ -144,7 +145,9 @@ class DesktopSnapshotTests(unittest.TestCase):
                 })
                 self.assertEqual(row["display_price"]["price_cny"], 610)
                 grams = "2.0023"
+                reader.refresh_panels.return_value = {}
                 sync_desktop(store, reader)
+                self.assertEqual(reader.refresh_panels.call_count, 2)
                 after_fill = accounts(store.conn, include_advice=False)[0]
                 self.assertIsNone(after_fill.get("cash_cny"))
                 self.assertEqual(after_fill["buy_gram_rule"], buy_rule)
@@ -170,6 +173,7 @@ class DesktopSnapshotTests(unittest.TestCase):
                 ensure_schema(store.conn)
                 set_enabled_banks(store.conn, ["zheshang"])
                 reader = Mock()
+                reader.refresh_holdings.return_value = 10
                 reader.read.return_value = {"zheshang": parse_product(labels, "zheshang", observed.isoformat())}
                 with patch("monitor.jd_desktop.datetime", wraps=datetime) as desktop_clock:
                     desktop_clock.now.return_value = observed
@@ -195,6 +199,7 @@ class DesktopSnapshotTests(unittest.TestCase):
                 ensure_schema(store.conn)
                 set_enabled_banks(store.conn, ["zheshang"])
                 reader = Mock()
+                reader.refresh_holdings.return_value = 3
                 reader.read.side_effect = [
                     TransientDesktopRead(), {},
                     {"zheshang": parse_product(["持仓克重", "3", "浙商实时金价(元/克)", "780"],
@@ -221,11 +226,12 @@ class DesktopSnapshotTests(unittest.TestCase):
                 result = {"zheshang": parse_product(
                     ["持仓克重", "3", "浙商实时金价(元/克)", "780"], "zheshang", now)}
                 reader.read.side_effect = [{}, {}, {}, result]
+                reader.refresh_holdings.return_value = 3
                 reader.refresh_panels.return_value = {"cash": (0, now), "orders": now}
                 with patch("monitor.jd_desktop.time.sleep"):
                     self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "completed")
                 self.assertEqual([call[0] for call in reader.mock_calls],
-                         ["return_from_orders", "read", "read", "read", "refresh_panels", "read"])
+                         ["return_from_orders", "refresh_holdings", "read", "read", "read", "refresh_panels", "read"])
                 account = accounts(store.conn, include_advice=False)[0]
                 self.assertEqual(account["quote"]["status"], "fresh")
                 self.assertTrue(account["pending_orders"]["complete"])
@@ -242,6 +248,7 @@ class DesktopSnapshotTests(unittest.TestCase):
                 ensure_schema(store.conn)
                 set_enabled_banks(store.conn, ['zheshang'])
                 reader = Mock()
+                reader.refresh_holdings.side_effect = [300.0014, 250.0014]
                 observed = datetime.now(timezone.utc).isoformat()
                 reader.read.return_value = {'zheshang': parse_product(
                     ['持仓克重', '300.0014', '浙商实时金价(元/克)', '795'], 'zheshang', observed)}
@@ -279,6 +286,7 @@ class DesktopSnapshotTests(unittest.TestCase):
                     "zheshang": parse_product(["持仓克重", "0", "浙商实时金价(元/克)", "765"], "zheshang", at),
                 }
                 reader.refresh_panels.return_value = {}
+                reader.refresh_holdings.return_value = 0
                 self.assertEqual(sync_desktop(store, reader, refresh_panels=True), "partial")
                 account = accounts(store.conn, include_advice=False)[0]
                 self.assertEqual(account["quote"]["status"], "fresh")

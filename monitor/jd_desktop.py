@@ -35,6 +35,7 @@ PAYMENT_BANK = {"zheshang": "浙商银行", "minsheng": "民生银行"}
 CASH_SOURCE = "jd_desktop_gold_account"
 STANDARD_SELL_FEE_RATE = 0.004
 ORDERS_PATH = "/fg/limit-trade/home/"
+HOLDINGS_PATH = "/fg/revision/hold-detail/"
 MARKET_PANELS = {
     "market_buy": ("买入", "bottom-view-wrap-btngroup__btn--buy", "立即买入"),
     "market_sell": ("卖出", "bottom-view-wrap-btngroup__btn--sell", "立即卖出"),
@@ -324,7 +325,8 @@ class DesktopReader:
 
     def landing_page(self, bank):
         page = self.product_page(bank)
-        if self.dialogs(page) or list(self.products((bank,), ORDERS_PATH)):
+        if (self.dialogs(page) or list(self.products((bank,), ORDERS_PATH))
+                or list(self.products(tuple(PRODUCTS), HOLDINGS_PATH))):
             raise ValueError("A dialog is already open")
         labels = self.labels(page)
         if labels.count("持仓克重") != 1 or labels.count(DISPLAY_PRICE[bank] + "(元/克)") != 1:
@@ -752,19 +754,96 @@ class DesktopReader:
         return pending_orders(self.labels(page), bank) if page is not None else None
 
     def close_orders_panel(self, bank):
-        uia = self.uia
         waiting = list(self.products(tuple(PRODUCTS), ORDERS_PATH))
         if not waiting or any(owner != bank or not conditional_tabs(self.labels(page)) or self.dialogs(page)
                               for owner, page in waiting):
             raise ValueError("Cannot safely identify the conditional order stack being closed")
+        self.invoke_back()
+
+    def invoke_back(self, *, exclude_page=None):
+        uia = self.uia
         name = self.client.CreatePropertyCondition(uia.UIA_NamePropertyId, "返回")
         matches = [item for window in self.windows()
                    for item in self.elements(window, uia.TreeScope_Descendants, name)
                    if item.CurrentControlType == uia.UIA_ButtonControlTypeId
                    and item.CurrentIsEnabled and not item.CurrentIsOffscreen]
+        if exclude_page is not None:
+            # The embedded holding document exposes its own Back as well as
+            # the desktop navigation bar. Only the latter pops the view.
+            inner = list(self.elements(exclude_page, uia.TreeScope_Descendants, name))
+            matches = [item for item in matches
+                       if not any(self.client.CompareElements(item, child) for child in inner)]
         if len(matches) != 1:
             raise ValueError("Cannot identify one back control")
         self.invoke(matches[0])
+
+    def holding_page(self, bank):
+        pages = list(self.products(tuple(PRODUCTS), HOLDINGS_PATH))
+        if not pages:
+            return None
+        if (len(pages) != 1 or pages[0][0] != bank or self.dialogs(pages[0][1])
+                or list(self.products(tuple(PRODUCTS), ORDERS_PATH))):
+            raise ValueError("无法唯一确认持仓明细页或存在弹窗")
+        return pages[0][1]
+
+    def close_holdings(self, bank):
+        page = self.holding_page(bank)
+        if page is None:
+            return
+        self.invoke_back(exclude_page=page)
+        if not wait_for(lambda: self.holding_page(bank) is None, bool):
+            raise ValueError("持仓明细未退出")
+
+    def holdings_entry(self, bank):
+        from .jd_desktop_limit_buy import invoker, named
+
+        home = self.landing_page(bank)
+        labels = self.labels(home)
+        index = labels.index("持仓克重")
+        if labels.count("明细") != 1 or labels[index + 2:index + 3] != ["明细"]:
+            raise ValueError("持仓克重旁未找到明细入口")
+        entry = named(self, home, "明细", self.uia.UIA_TextControlTypeId)
+        if entry is None or not entry.CurrentIsEnabled:
+            raise ValueError("持仓明细入口不可用")
+        return entry, invoker(self, home, "明细")
+
+    def refresh_holdings(self, bank):
+        """One detail round trip per collection, never per internal read."""
+        from .jd_desktop_input import click_element
+
+        # A previous interrupted detail page can itself be stale.
+        self.close_holdings(bank)
+        self.return_from_sell_panel(bank)
+        if self.market_panel_visible(bank, "market_buy"):
+            self.close_buy_panel(bank)
+
+        def detail_grams():
+            page = self.holding_page(bank)
+            if page is None:
+                return None
+            labels = self.labels(page)
+            return value_after(labels, "浙商持仓克重")
+
+        entry, control = self.holdings_entry(bank)
+        try:
+            opened = False
+            if control is not None:
+                self.invoke(control)
+                # Some JD builds expose Invoke on a text wrapper but ignore it.
+                opened = wait_for(lambda: self.holding_page(bank) is not None, bool)
+                if not opened:
+                    entry, _ = self.holdings_entry(bank)
+            if not opened:
+                windows = list(self.windows())
+                if len(windows) != 1 or not click_element(self, windows[0], entry):
+                    raise ValueError("持仓明细入口无法安全点击")
+            total = wait_for(detail_grams, lambda value: value is not None)
+            if total is None:
+                raise ValueError("持仓明细克重未就绪")
+        finally:
+            self.close_holdings(bank)
+        self.landing_page(bank)
+        return total
 
     def return_from_orders(self, bank):
         # JD can leave multiple visible documents for stacked order views. Use
@@ -1149,32 +1228,51 @@ def sync_desktop(store, reader, *, refresh_panels=False):
     banks = enabled_banks(store.conn)
     if not banks:
         return "completed"
-    blocked = set()
+    selected = []
+    expected = {}
     for bank in banks:
         try:
             retry_ui(lambda: reader.return_from_orders(bank), '采集前返回积存金首页')
+            if bank == 'zheshang':
+                expected[bank] = retry_ui(lambda: reader.refresh_holdings(bank), '持仓明细')
+            selected.append(bank)
         except (ValueError, *UI_READ_ERRORS) as exc:
-            log.warning('京东桌面 %s 首页恢复未完成 (%s)', bank, str(exc))
-            blocked.add(bank)
+            log.warning('京东桌面 %s 采集前持仓刷新未完成 (%s)', bank, str(exc))
+            record_failure(store.conn, bank, 'unavailable')
+
     def read_core(selected_banks):
         observed_at = datetime.now(timezone.utc).isoformat()
         return reader.read(selected_banks, observed_at), observed_at
 
-    snapshots, first_observed_at = retry_ui(lambda: read_core(banks), "持仓与报价",
-                                           ready=lambda snapshot: bool(snapshot[0]))
+    def matches_detail(bank, data):
+        return bank not in expected or (expected[bank] is not None
+                                        and data.get('total_grams') == expected[bank])
+
+    if not selected:
+        return 'unavailable'
+    snapshots, first_observed_at = retry_ui(
+        lambda: read_core(selected), "持仓与报价",
+        ready=lambda result: all(b in result[0] and matches_detail(b, result[0][b]) for b in selected))
     captured = False
-    incomplete = False
+    incomplete = len(selected) != len(banks)
     for bank in enabled_banks(store.conn):
-        if bank in blocked:
+        if bank not in selected:
+            continue
+        data = snapshots.get(bank)
+        if data is not None and not matches_detail(bank, data):
+            log.warning('京东桌面 %s 重试后首页与持仓明细克重仍不一致，保留上次快照', bank)
             record_failure(store.conn, bank, 'unavailable')
             incomplete = True
             continue
-        data = snapshots.get(bank)
         observed_at = first_observed_at
         row = store.conn.execute("SELECT data_json FROM jd_live_snapshots WHERE bank=?", (bank,)).fetchone()
         previous = json.loads(row[0]) if row else {}
-        extra = reader.refresh_panels(bank) if refresh_panels else {}
-        if refresh_panels and data is not None:
+        changed = (bank in expected and data is not None and previous.get('source') == SOURCE
+                   and previous.get('product_sku') == data.get('product_sku')
+                   and previous.get('total_grams') != data['total_grams'])
+        collect_panels = refresh_panels or changed
+        extra = reader.refresh_panels(bank) if collect_panels else {}
+        if collect_panels and data is not None:
             from .jd_account_coherence import core_identity, cash_ahead_of_holdings
 
             before = data
@@ -1197,16 +1295,19 @@ def sync_desktop(store, reader, *, refresh_panels=False):
                         data.update(cash_cny=None, cash_source='unknown', cash_scope=None)
                         data['coverage']['cash_balance'] = 'inconsistent'
                         if anchor:data['cash_coherence_anchor'] = anchor
-        if data is None and refresh_panels:
+        if data is None and collect_panels:
             # A full refresh may have uncovered a product page hidden by the orders view.
             after, observed_at = retry_ui(lambda: read_core((bank,)), "返回首页后的持仓与报价",
                                           ready=lambda snapshot: bool(snapshot[0]))
             data = after.get(bank)
+        if data is not None and not matches_detail(bank, data):
+            log.warning('京东桌面 %s 补采期间持仓发生变化，等待下一轮明细核实', bank)
+            data = None
         if data is None:
             record_failure(store.conn, bank, "unavailable", observed_at)
             incomplete = True
             continue
-        if refresh_panels and ("cash" not in extra or "orders" not in extra or extra.get('returned_home') is False):
+        if collect_panels and ("cash" not in extra or "orders" not in extra or extra.get('returned_home') is False):
             incomplete = True
         if extra:
             if "cash" in extra:
@@ -1244,13 +1345,13 @@ def sync_desktop(store, reader, *, refresh_panels=False):
             same_holdings = all(previous.get(key) == data.get(key) for key in ("total_grams", "average_cost_cny"))
             same_trade = ((previous.get('recent_trade') or {}).get('trade_id')
                           == (data.get('recent_trade') or {}).get('trade_id'))
-            if same_holdings and previous.get('cash_coherence_anchor') and (not refresh_panels or 'cash' not in extra):
+            if same_holdings and previous.get('cash_coherence_anchor') and (not collect_panels or 'cash' not in extra):
                 data['cash_coherence_anchor'] = previous['cash_coherence_anchor']
-            elif (not refresh_panels and same_holdings and not same_trade
+            elif (not collect_panels and same_holdings and not same_trade
                   and previous.get('cash_cny') is not None):
                 data['cash_coherence_anchor'] = {key:previous.get(key)
                                                for key in ('total_grams','cash_cny','recent_trade','pending_orders')}
-            preserve_components(data, previous, keep_account_components=not refresh_panels and same_holdings and same_trade)
+            preserve_components(data, previous, keep_account_components=not collect_panels and same_holdings and same_trade)
         record_success(store.conn, bank, data, observed_at)
         captured = True
     if not captured:

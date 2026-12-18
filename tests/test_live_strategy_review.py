@@ -69,6 +69,7 @@ class StrategyReviewTests(unittest.TestCase):
 
     def reader(self,grams,cash,trade=None):
         reader=Mock()
+        reader.refresh_holdings.return_value=grams
         reader.read.side_effect=lambda banks,at:{'zheshang':self.core(grams,trade)}
         reader.refresh_panels.return_value={'cash':(cash,self.now.isoformat()),'orders':self.now.isoformat()}
         return reader
@@ -150,12 +151,17 @@ class StrategyReviewTests(unittest.TestCase):
             self.assertEqual(sync_desktop(self.store,resolved,refresh_panels=True),'completed')
             self.assertEqual(self.stored()['cash_cny'],cash)
 
-    def test_trade_during_panel_collection_rereads_balance_and_home_once(self):
+    def test_trade_during_panel_collection_requires_next_detail_verification(self):
         reader=self.reader(200,790000)
+        reader.refresh_holdings.side_effect=[0,200]
         reader.read.side_effect=[{'zheshang':self.core(0)}, {'zheshang':self.core(200)},
                                  {'zheshang':self.core(200)}]
-        self.assertEqual(sync_desktop(self.store,reader,refresh_panels=True),'completed')
+        with self.assertLogs('monitor.jd_desktop',level='WARNING'):
+            self.assertEqual(sync_desktop(self.store,reader,refresh_panels=True),'unavailable')
         self.assertEqual(reader.refresh_panels.call_count,2)
+        reader.refresh_holdings.assert_called_once_with('zheshang')
+        reader.read.side_effect=lambda banks,at:{'zheshang':self.core(200)}
+        self.assertEqual(sync_desktop(self.store,reader,refresh_panels=True),'completed')
         self.assertEqual(self.stored()['cash_cny'],790000)
         self.assertEqual(self.stored()['total_grams'],200)
 

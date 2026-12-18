@@ -118,7 +118,7 @@ CLI 不在 PATH 时，设置 `GOLD_CODEX_CLI` 或 `GOLD_CLAUDE_CLI` 为可执行
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
 | `GOLD_MONITOR_TICK_SECONDS` | 60 | 主监控轮询秒数 |
-| `GOLD_JD_DESKTOP_SECONDS` | 60 | Windows 首页采集秒数，最低 15 |
+| `GOLD_JD_DESKTOP_SECONDS` | 60 | Windows 每轮采集结束到下轮的间隔秒数，最低 15。浙商每轮会打开持仓明细再返回主页 |
 | `GOLD_JD_LIVE_QUOTE_SECONDS` | 60 | 网页来源报价采集，最低 60 秒 |
 | `GOLD_JD_LIVE_REFRESH_SECONDS` | 300 | 网页来源账户和挂单采集，最低 60 秒 |
 | `GOLD_JD_LIVE_HISTORY_SECONDS` | 1800 | 网页来源历史首页，不能快于账户采集 |

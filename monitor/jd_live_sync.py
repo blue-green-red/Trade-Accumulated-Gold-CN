@@ -342,7 +342,7 @@ def run(once=False):
         from .desktop_lifecycle import register as register_lifecycle
         register_lifecycle(store)
         from .jd_desktop import DesktopReader, UI_READ_ERRORS, process_review, review_state, retry_ui, sync_desktop
-        from .jd_desktop_auto_orders import MUTATION_PREFIX, poll as poll_auto
+        from .jd_desktop_auto_orders import MUTATION_PREFIX, busy, poll as poll_auto
         from .jd_desktop_prefill import poll as poll_prefill
         interval = max(15, float(os.environ.get('GOLD_JD_DESKTOP_SECONDS', '60')))
         intervals = {'core': interval}
@@ -377,7 +377,7 @@ def run(once=False):
                 time.sleep(2)
                 continue
             request=store.get_state('jd_live_refresh',{});wanted=request.get('requested_at')
-            if desktop is not None and not once:
+            if source == 'desktop' and not once:
                 from .jd_live_readonly import age
                 draft = review_state(store.conn)
                 started_at = draft.get('finished_at') or draft.get('started_at')
@@ -403,6 +403,19 @@ def run(once=False):
                 except sqlite3.Error:
                     log.exception("Desktop order worker could not read or persist state")
                 next_prefill = time.monotonic() + 5
+            # poll_auto may just have queued a new order. Process it before
+            # navigating away from home, even when a collection is already due.
+            if source == 'desktop' and busy(review_state(store.conn), datetime.now(timezone.utc)):
+                if once:
+                    log.warning('京东桌面正在处理订单，跳过本次单次采集')
+                    break
+                if desktop is None:
+                    try:
+                        desktop = retry_ui(DesktopReader, '连接初始化')
+                    except UI_READ_ERRORS as exc:
+                        log.warning('京东订单等待连接初始化重试 (%s)', type(exc).__name__)
+                time.sleep(1)
+                continue
             if next_panel_retry is not None and time.monotonic() >= next_panel_retry:
                 request = request_refresh(store.conn, components=('core', 'quote', 'orders'), source='recovery')
                 wanted = request.get('requested_at')
@@ -453,7 +466,7 @@ def run(once=False):
                 store.set_state('jd_live_sync_status',{**sync_info,'status':status,'at':datetime.now(timezone.utc).isoformat()})
                 if manual and store.get_state('jd_live_refresh',{}).get('requested_at')==wanted:
                     store.set_state('jd_live_refresh',{**request,'status':status,'finished_at':datetime.now(timezone.utc).isoformat()})
-                if source == 'desktop' and 'orders' in groups:
+                if source == 'desktop' and ('orders' in groups or status == 'partial'):
                     panel_failures = 0 if status == 'completed' else panel_failures + 1
                     next_panel_retry = (
                         time.monotonic() + min(600, DESKTOP_PANEL_RETRY_SECONDS * 2 ** min(panel_failures - 1, 3))

@@ -166,6 +166,41 @@ class PreflightTests(unittest.TestCase):
         latest = self.s.get_state('jd_live_refresh')
         self.assertEqual((latest['source'], latest['status']), ('recovery', 'completed'))
 
+    def test_order_queued_by_poll_precedes_due_holding_navigation(self):
+        handlers, calls = [], []
+        settings = SimpleNamespace(db_path=self.path, jd_live_source='desktop')
+        clock = [0]
+        def sleep(_):
+            clock[0] += 61
+            if clock[0] >= 4 * 61:
+                handlers[0]()
+        def queue(store, *_):
+            calls.append('queued')
+            store.set_state('jd_desktop_review', {'status':'queued', 'requested_at':NOW.isoformat()})
+        def process(*args, **kwargs):
+            if calls[-1:] != ['queued']:
+                return False
+            calls.append('handled')
+            self.s.set_state('jd_desktop_review', {'status':'completed', 'refresh_required':True})
+            return True
+        def collect(*args, **kwargs):
+            calls.append('panels' if kwargs['refresh_panels'] else 'core')
+            return 'completed'
+        with (
+            patch('monitor.config.Settings', return_value=settings),
+            patch('monitor.jd_live_sync.os', SimpleNamespace(name='nt', environ={})),
+            patch('monitor.jd_live_sync.time', SimpleNamespace(monotonic=lambda:clock[0], sleep=sleep)),
+            patch('monitor.jd_live_sync.signal.signal', side_effect=lambda _, f:handlers.append(f)),
+            patch('monitor.jd_live_sync.review_after_sync'),
+            patch('monitor.jd_desktop_control.sync_execution', return_value=({'armed_at':NOW.isoformat()},None,False)),
+            patch('monitor.jd_desktop_auto_orders.poll', side_effect=queue),
+            patch('monitor.jd_desktop.DesktopReader'),
+            patch('monitor.jd_desktop.process_review', side_effect=process),
+            patch('monitor.jd_desktop.sync_desktop', side_effect=collect),
+        ):
+            run()
+        self.assertEqual(calls, ['core','queued','handled','panels'])
+
     def test_resources_wait_is_a_defer_not_permission_to_run_model(self):
         self.fail_orders()
         with patch('monitor.jd_live_preflight.time.sleep',side_effect=lambda _:self.completed('waiting_for_resources')):

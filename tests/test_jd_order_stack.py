@@ -94,6 +94,7 @@ class OrderStackTests(unittest.TestCase):
                     self.assertFalse(state['pages'])
                     return {'zheshang': parse_product(['持仓克重', '200.0019', '浙商实时金价(元/克)', '805.22'], 'zheshang', at)}
                 reader.read = Mock(side_effect=read)
+                reader.refresh_holdings = Mock(return_value=200.0019)
                 self.assertEqual(sync_desktop(store, reader), 'completed')
                 account = accounts(store.conn, include_advice=False)[0]
                 self.assertTrue(account['connected'])
